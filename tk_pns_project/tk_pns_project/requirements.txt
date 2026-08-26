@@ -1,0 +1,10 @@
+# No runtime dependency: tkinter is part of Python's standard library
+# (on some Linux distributions, install the system package python3-tk
+# if "import tkinter" fails -- e.g. sudo apt install python3-tk).
+#
+# pytest is only needed to run the tests, not to run the application.
+pytest
+
+# Needed only to export a .seq file for each proposed pulse (Pulseq
+# folder feature). The rest of the app works without it.
+pypulseq
