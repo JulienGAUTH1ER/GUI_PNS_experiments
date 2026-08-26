@@ -13,6 +13,8 @@ only the export feature itself will be unavailable in that case.
 import math
 from pathlib import Path
 
+from .hardware import MAX_GRADIENT_MT_PER_M, MAX_SLEW_T_PER_M_PER_S
+
 class PulseqExportError(Exception):
     """Raised when a .seq file could not be built or written."""
 
@@ -69,10 +71,10 @@ def build_pns_test_sequence(
     gradient_mT_per_m,
     tau_us,
     axis,
-    n_repeats=10,
-    inter_pulse_delay_s=2e-3,
-    max_grad_mT_per_m=80,
-    max_slew_T_per_m_per_s=200,
+    n_repeats=16,
+    inter_pulse_delay_s=0.5e-3,
+    max_grad_mT_per_m=MAX_GRADIENT_MT_PER_M,
+    max_slew_T_per_m_per_s=MAX_SLEW_T_PER_M_PER_S,
 ):
     """Build a Pulseq Sequence for one PNS test point.
 

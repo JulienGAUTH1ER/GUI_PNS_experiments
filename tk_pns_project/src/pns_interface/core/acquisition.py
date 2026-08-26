@@ -7,7 +7,7 @@ proposed gradient, instead of being simulated automatically.
 
 from .model import PNSModel
 from .pulseq_export import save_pns_sequence, PulseqExportError
-
+from .hardware import max_gradient_for_tau
 
 class AcquisitionController:
 
@@ -73,7 +73,7 @@ class AcquisitionController:
         return self.threshold_std_estimates[-1]
 
     def is_finished(self):
-        return self.converged or self.current_pulse >= self.max_pulses
+        return self.current_pulse >= self.max_pulses
 
     def propose_next_gradient(self):
         """Compute and store the gradient to test next. Call this once
@@ -83,7 +83,7 @@ class AcquisitionController:
             return None
 
         self.current_gradient = self.model.choose_next_gradient(
-            len(self.gradient_values)
+            self.gradient_values, self.stimulated, self.current_pulse, self.tau_us
         )
 
         self.current_pulse_seq_path = None
@@ -103,9 +103,6 @@ class AcquisitionController:
         return self.current_gradient
 
     def record_response(self, stimulated, tau_us):
-        """Record whether stimulation occurred for the currently
-        proposed gradient, refit the model, and check convergence.
-        """
         if self.current_gradient is None:
             raise RuntimeError("No gradient has been proposed yet")
 
@@ -119,16 +116,21 @@ class AcquisitionController:
         self.acq_gradient_values.append(gradient)
         self.acq_stimulated.append(stimulated)
 
-        self.model.fit(self.acq_gradient_values, self.acq_stimulated)
+        g_lim = max_gradient_for_tau(self.tau_us)
+
+        # Estimation finale : fit sur l'escalier, pas sur le 0/1 brut
+        # (celui-ci n'est utilisé qu'en interne par choose_next_gradient
+        # pour proposer le prochain point).
+        self.model.fit_to_step(self.acq_gradient_values, self.acq_stimulated, g_lim)
         self.threshold_estimates.append(self.model.threshold)
 
-        std = self.model.threshold_std(self.acq_gradient_values, self.acq_stimulated)
+        std = self.model.threshold_std(self.acq_gradient_values, self.acq_stimulated, g_lim)
         self.threshold_std_estimates.append(std)
 
         self._check_convergence()
 
         self.current_gradient = None
-
+        
     def _check_convergence(self):
         if self.previous_threshold is not None:
             variation = abs(self.model.threshold - self.previous_threshold)

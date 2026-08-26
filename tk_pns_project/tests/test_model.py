@@ -1,6 +1,7 @@
 """Unit tests for pns_interface.core.model. Pure Python, no GUI needed."""
 
 from pns_interface.core.model import sigmoid, sigmoid_curve, PNSModel
+from pns_interface.core.hardware import max_gradient_for_tau
 
 
 class TestSigmoid:

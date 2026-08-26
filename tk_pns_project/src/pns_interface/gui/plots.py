@@ -7,6 +7,13 @@ and coloured point series.
 import math
 import tkinter as tk
 
+def staircase_points(x_tot, y):
+    points = []
+    for i in range(len(x_tot) - 1):
+        points.append((x_tot[i], y[i]))
+        points.append((x_tot[i + 1], y[i]))
+    points.append((x_tot[-1], y[-1]))
+    return points
 
 class CanvasPlot(tk.Canvas):
 
@@ -101,44 +108,7 @@ class CanvasPlot(tk.Canvas):
         plot_right = width - self.PADDING_RIGHT
         plot_top = self.PADDING_TOP
         plot_bottom = height - self.PADDING_BOTTOM
-        
-        # axes
-        self.create_line(plot_left, plot_bottom, plot_right, plot_bottom, fill="black")
-        self.create_line(plot_left, plot_top, plot_left, plot_bottom, fill="black")
 
-        self.create_text(width / 2, height - 8, text=self.x_label, fill="black")
-        self.create_text(12, height / 2, text=self.y_label, fill="black", angle=90) 
-        
-        
-        for series in self._series:
-            points = series.get("points", [])
-            color = series.get("color", "blue")
-            kind = series.get("kind", "points")
-
-            if not points:
-                continue
-
-            if kind == "area":
-                coords = []
-                for x, y in points:
-                    px, py = self._to_pixel(x, y, width, height)
-                    coords.extend([px, py])
-                if len(coords) >= 6:
-                    self.create_polygon(*coords, fill=color, outline="")
-            elif kind == "line":
-                coords = []
-                for x, y in points:
-                    px, py = self._to_pixel(x, y, width, height)
-                    coords.extend([px, py])
-                if len(coords) >= 4:
-                    self.create_line(*coords, fill=color, width=2, smooth=False)
-            else:
-                for x, y in points:
-                    px, py = self._to_pixel(x, y, width, height)
-                    r = 4
-                    self.create_oval(px - r, py - r, px + r, py + r, fill=color, outline="")
-        
-        
         # light gridlines + tick marks + tick value labels
         for x in self._nice_ticks(*self.x_range):
             px, _ = self._to_pixel(x, self.y_range[0], width, height)
@@ -152,5 +122,59 @@ class CanvasPlot(tk.Canvas):
             self.create_line(plot_left - 4, py, plot_left, py, fill="black")
             self.create_text(plot_left - 10, py, text=self._format_tick(y), fill="black", anchor="e")
 
+        # axes
+        self.create_line(plot_left, plot_bottom, plot_right, plot_bottom, fill="black")
+        self.create_line(plot_left, plot_top, plot_left, plot_bottom, fill="black")
 
+        self.create_text(width / 2, height - 8, text=self.x_label, fill="black")
+        self.create_text(12, height / 2, text=self.y_label, fill="black", angle=90)
 
+        for series in self._series:
+            points = series.get("points", [])
+            color = series.get("color", "blue")
+            kind = series.get("kind", "points")
+
+            if not points:
+                continue
+
+            if kind == "line":
+                coords = []
+                for x, y in points:
+                    px, py = self._to_pixel(x, y, width, height)
+                    coords.extend([px, py])
+                if len(coords) >= 4:
+                    self.create_line(*coords, fill=color, width=2, smooth=False)
+            elif kind == "area":
+                coords = []
+                for x, y in points:
+                    px, py = self._to_pixel(x, y, width, height)
+                    coords.extend([px, py])
+                if len(coords) >= 6:
+                    stipple = series.get("stipple", "")  # "" = full, "gray50"/"gray25"/"gray12" = transparence
+                    self.create_polygon(*coords, fill=color, outline="", stipple=stipple)
+            elif kind == "text":
+                for x, y in points:
+                    px, py = self._to_pixel(x, y, width, height)
+                    self.create_text(
+                        px, py,
+                        text=series.get("text", ""),
+                        fill=color,
+                        anchor=series.get("anchor", "center"),
+                        font=series.get("font", ("TkDefaultFont", 8)),
+                    )
+            else:
+                for x, y in points:
+                    px, py = self._to_pixel(x, y, width, height)
+                    r = 4
+                    self.create_oval(px - r, py - r, px + r, py + r, fill=color, outline="")
+                    
+    def _blend_with_background(self, hex_color, alpha, background="#ffffff"):
+        """Simule une couleur semi-transparente en la mélangeant avec le fond."""
+        def to_rgb(h):
+            h = h.lstrip("#")
+            return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+
+        fg = to_rgb(hex_color)
+        bg = to_rgb(background)
+        blended = tuple(int(alpha * f + (1 - alpha) * b) for f, b in zip(fg, bg))
+        return "#{:02x}{:02x}{:02x}".format(*blended)

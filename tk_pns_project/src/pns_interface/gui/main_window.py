@@ -10,17 +10,24 @@ from datetime import datetime
 
 from ..config.settings import AppSettings
 from ..core.acquisition import AcquisitionController
-from ..core.model import sigmoid_curve
+from ..core.model import sigmoid_curve, step_function
 from ..core.summary import save_summary
 from ..core.history import PulseHistory
-from .plots import CanvasPlot
+from .plots import CanvasPlot, staircase_points
 
 # Scanner hardware limits, used to shade the physically unachievable
 # region on the strength-duration curve: below the saturation rise
 # time the max deliverable gradient is slew-rate-limited (linear
-# ramp); above it, it is capped at max_gradient.
-MAX_SLEW_RATE_MT_PER_M_PER_MS = 900  # mT/m/ms
-MAX_GRADIENT_MT_PER_M = 200          # mT/m
+# ramp); above it, it is capped at max_gradient. Also used to shade
+# rise times that fall in an excluded mechanical resonance band and
+# to block acquisition start when the current tau is one of them.
+from ..core.hardware import (
+    MAX_GRADIENT_MT_PER_M,
+    MAX_SLEW_RATE_MT_PER_M_PER_MS,
+    max_gradient_for_tau,
+    is_tau_forbidden,
+    forbidden_tau_ranges_with_frequencies,
+)
 
 
 class MainWindow(tk.Tk):
@@ -36,6 +43,15 @@ class MainWindow(tk.Tk):
         self.controller = AcquisitionController()
         self._autosave_path = None
 
+        # Tracks whether an acquisition is currently running, so tau
+        # validity checks know whether they're allowed to touch the
+        # Start button (never re-enable it mid-acquisition), and
+        # whether the last-seen tau was in an excluded resonance band
+        # (so the warning is logged once per transition, not on every
+        # keystroke).
+        self._is_running = False
+        self._tau_was_forbidden = False
+
         # Four quadrants: Parameters (top-left), Threshold estimate
         # (top-right), Convergence (bottom-left), Strength-duration
         # (bottom-right). The Log panel is a full-width footer strip
@@ -50,6 +66,7 @@ class MainWindow(tk.Tk):
         self._refresh_threshold_plot()
         self._refresh_convergence_plot()
         self._refresh_strength_duration_plot()
+        self._check_tau_validity()
 
     # ------------------------------------------------------------------
     # UI builders
@@ -94,7 +111,9 @@ class MainWindow(tk.Tk):
         ttk.Spinbox(section, from_=0, to=10000, textvariable=self.tau_var, width=9).grid(
             row=row, column=1, sticky="w", padx=(2, 12)
         )
-        self.tau_var.trace_add("write", lambda *_: self._save_settings())
+        self.tau_var.trace_add(
+            "write", lambda *_: (self._save_settings(), self._check_tau_validity())
+        )
 
         ttk.Label(section, text="Max pulses").grid(row=row, column=2, sticky="w")
         self.max_pulses_var = tk.IntVar(value=int(self.settings.get("max_pulses", 40)))
@@ -201,7 +220,7 @@ class MainWindow(tk.Tk):
 
         self.threshold_plot = CanvasPlot(
             self.threshold_frame, x_label="Gradient amplitude (mT/m)", y_label="Probability",
-            x_range=(0, 80), y_range=(0, 1),
+            x_range=(0, max_gradient_for_tau(self.tau_var.get())), y_range=(0, 1),
         )
         self.threshold_plot.grid(row=0, column=0, sticky="nsew")
 
@@ -213,7 +232,7 @@ class MainWindow(tk.Tk):
 
         self.convergence_plot = CanvasPlot(
             self.convergence_frame, x_label="Pulse number", y_label="Threshold estimate (mT/m)",
-            x_range=(0, 10), y_range=(0, 80),
+            x_range=(0, self.max_pulses_var.get()), y_range=(0, max_gradient_for_tau(self.tau_var.get())),
         )
         self.convergence_plot.grid(row=0, column=0, sticky="nsew")
 
@@ -265,10 +284,78 @@ class MainWindow(tk.Tk):
         self.log_text.see("end")
 
     # ------------------------------------------------------------------
+    # Mechanical resonance exclusion (tau validity)
+    # ------------------------------------------------------------------
+
+    def _forbidden_frequency_for_tau(self, tau_us):
+        """Return the (frequency_hz, tolerance_hz) entry whose excluded
+        band contains tau_us, or None if tau_us is not in any band."""
+        for (freq_hz, tol_hz), (lo, hi) in forbidden_tau_ranges_with_frequencies():
+            if lo <= tau_us <= hi:
+                return freq_hz, tol_hz
+        return None
+
+    def _check_tau_validity(self):
+        """Called on init and whenever tau changes. Logs a warning the
+        moment tau enters an excluded resonance band, and keeps the
+        Start button disabled while it stays there -- but never
+        touches the Start button while an acquisition is running.
+        """
+        try:
+            tau_us = self.tau_var.get()
+        except tk.TclError:
+            # Spinbox can hold a temporarily invalid value while typing
+            return
+
+        forbidden = is_tau_forbidden(tau_us)
+
+        if forbidden and not self._tau_was_forbidden:
+            match = self._forbidden_frequency_for_tau(tau_us)
+            if match is not None:
+                freq_hz, tol_hz = match
+                self._log(
+                    f"Tau = {tau_us:g} us falls in the excluded mechanical resonance "
+                    f"band around {freq_hz:g} Hz (\u00b1{tol_hz:g} Hz). "
+                    "Choose a different rise time.",
+                    level="error",
+                )
+            else:
+                self._log(
+                    f"Tau = {tau_us:g} us falls in an excluded mechanical resonance band.",
+                    level="error",
+                )
+
+        self._tau_was_forbidden = forbidden
+
+        if not self._is_running:
+            self.start_button.configure(state="disabled" if forbidden else "normal")
+
+    # ------------------------------------------------------------------
     # Acquisition flow
     # ------------------------------------------------------------------
 
     def start_acquisition(self):
+        tau_us = self.tau_var.get()
+        if is_tau_forbidden(tau_us):
+            # Authoritative safety check -- the Start button should
+            # already be disabled in this case, but never rely on UI
+            # state alone to prevent an unsafe acquisition.
+            match = self._forbidden_frequency_for_tau(tau_us)
+            if match is not None:
+                freq_hz, tol_hz = match
+                self._log(
+                    f"Cannot start: tau = {tau_us:g} us is within the excluded "
+                    f"resonance band around {freq_hz:g} Hz (\u00b1{tol_hz:g} Hz).",
+                    level="error",
+                )
+            else:
+                self._log(
+                    f"Cannot start: tau = {tau_us:g} us is within an excluded "
+                    "resonance band.",
+                    level="error",
+                )
+            return
+
         gradient_axis = [float(self.gx_var.get()), float(self.gy_var.get()), float(self.gz_var.get())]
         self.controller.start(
             max_pulses=self.max_pulses_var.get(),
@@ -289,6 +376,7 @@ class MainWindow(tk.Tk):
 
         self._setup_autosave_path()
 
+        self._is_running = True
         self.stop_button.configure(state="normal")
         self.start_button.configure(state="disabled")
 
@@ -309,7 +397,7 @@ class MainWindow(tk.Tk):
         tau_us = self.tau_var.get()
         axis = [float(self.gx_var.get()), float(self.gy_var.get()), float(self.gz_var.get())]
 
-        self._autosave_path = Path(folder) / f"subject_{subject}_risetime_{tau_us}_{timestamp}_axis_{axis}.txt"
+        self._autosave_path = Path(folder) / f"subject_{subject}_risetime_{tau_us}_axis_{axis}_{timestamp}.txt"
         self._log(f"Auto-saving to: {self._autosave_path}")
 
     def _autosave_summary(self):
@@ -330,12 +418,20 @@ class MainWindow(tk.Tk):
             self._log(f"Auto-save failed: {error}", level="error")
 
     def stop_acquisition(self):
+        self._is_running = False
         self.stop_button.configure(state="disabled")
-        self.start_button.configure(state="normal")
         self.stim_yes_button.configure(state="disabled")
         self.stim_no_button.configure(state="disabled")
-        self.status_label_var.set("Acquisition stopped.")
-        self._log("Acquisition stopped.")
+        # Re-evaluates tau validity now that we're no longer running,
+        # so Start comes back disabled if tau is (still) forbidden.
+        self._check_tau_validity()
+        threshold = self.controller.model.threshold
+        if threshold is not None:
+            message = f"Acquisition stopped by user. Estimated threshold: {threshold:.2f} mT/m"
+        else:
+            message = "Acquisition stopped by user."
+        self.status_label_var.set(message)
+        self._log(message)
 
     def _propose_next_pulse(self):
         if self.controller.is_finished():
@@ -397,57 +493,68 @@ class MainWindow(tk.Tk):
             return []
 
     def _finish_acquisition(self):
+        self._is_running = False
         self.stim_yes_button.configure(state="disabled")
         self.stim_no_button.configure(state="disabled")
         self.stop_button.configure(state="disabled")
-        self.start_button.configure(state="normal")
-
+        # Re-evaluates tau validity now that we're no longer running,
+        # so Start comes back disabled if tau is (still) forbidden.
+        self._check_tau_validity()
         self.gradient_label_var.set("Proposed gradient: -- mT/m")
-
-        if self.controller.converged:
-            message = f"Convergence reached. Estimated threshold: {self.controller.model.threshold:.2f} mT/m"
-            self.status_label_var.set(message)
-            self._log(message, level="success")
-        else:
-            message = (
-                f"Maximum number of pulses reached. "
-                f"Estimated threshold: {self.controller.model.threshold:.2f} mT/m"
-            )
-            self.status_label_var.set(message)
-            self._log(message)
-
+        message = (
+            f"Maximum number of pulses reached. "
+            f"Estimated threshold: {self.controller.model.threshold:.2f} mT/m")
+        self.status_label_var.set(message)
+        self._log(message)
+        
     # ------------------------------------------------------------------
     # Plot refresh
     # ------------------------------------------------------------------
 
     def _refresh_threshold_plot(self):
         model = self.controller.model
-        curve = sigmoid_curve(model.threshold, model.slope)
-
         gradients = self.controller.acq_gradient_values
         stimulated = self.controller.acq_stimulated
+        n_points = len(gradients)
+        curve = []
+        if ( n_points >= 3 and model.threshold is not None and model.slope is not None):
+            curve = sigmoid_curve(model.threshold,self.tau_var.get(),model.slope)
 
         stim_points = [(g, 1.0) for g, s in zip(gradients, stimulated) if s]
         no_stim_points = [(g, 0.0) for g, s in zip(gradients, stimulated) if not s]
-
         y0, y1 = self.threshold_plot.y_range
-        threshold_line = [(model.threshold, y0), (model.threshold, y1)]
-
-        self.threshold_plot.set_data([
-            {"points": curve, "kind": "line", "color": "blue"},
-            {"points": threshold_line, "kind": "line", "color": "#ff8c00"},
-            {"points": stim_points, "kind": "points", "color": "red"},
-            {"points": no_stim_points, "kind": "points", "color": "green"},
-        ])
-
+        threshold_line = []
+        if (n_points >= 3 and model.threshold is not None):
+            threshold_line = [(model.threshold, y0), (model.threshold, y1)]
+        max_gradient = max_gradient_for_tau(self.tau_var.get())
+        x_max = max_gradient * 1.2
+        unreachable_zone = [(max_gradient, y0),(x_max, y0),(x_max, y1),(max_gradient, y1),]
+        step_x, step_y = step_function(gradients,stimulated,max_gradient)
+        step_points = staircase_points(step_x,step_y) if step_x else []
+        series = [
+            {"points": unreachable_zone,
+            "kind": "area",
+            "color": "#e5e5e5"},
+            {"points": stim_points,
+            "kind": "points",
+            "color": "red"},
+            {"points": no_stim_points,
+            "kind": "points",
+            "color": "green"},]
+        if curve:
+            series.append({"points": curve,"kind": "line","color": "blue"})
+        if threshold_line:
+            series.append({"points": threshold_line,"kind": "line","color": "#ff8c00"})
+        if step_points:
+            series.append({"points": step_points,"kind": "line","color": "black"})
+        self.threshold_plot.set_data(series,x_range=(0, x_max))
+        
     def _refresh_convergence_plot(self):
         estimates = self.controller.threshold_estimates
         stds = self.controller.threshold_std_estimates
 
         points = [(i + 1, value) for i, value in enumerate(estimates)]
 
-        # Upper/lower bound points wherever a standard deviation is
-        # available (bootstrap needs a handful of pulses to kick in).
         upper_points = [
             (i + 1, value + std)
             for i, (value, std) in enumerate(zip(estimates, stds))
@@ -459,22 +566,58 @@ class MainWindow(tk.Tk):
             if std is not None
         ]
 
-        x_max = max(10, len(estimates))
+        x_max = self.max_pulses_var.get()
+        y_max = max_gradient_for_tau(self.tau_var.get()) * 1.2
 
-        self.convergence_plot.set_data(
-            [
-                {"points": upper_points, "kind": "line", "color": "#ffb3b3"},
-                {"points": lower_points, "kind": "line", "color": "#ffb3b3"},
-                {"points": points, "kind": "line", "color": "red"},
-            ],
-            x_range=(0, x_max),
-        )
+        series = [
+            {"points": upper_points, "kind": "line", "color": "#ffb3b3"},
+            {"points": lower_points, "kind": "line", "color": "#ffb3b3"},
+            {"points": points, "kind": "line", "color": "red"},
+        ]
+
+        if estimates:
+            precision_percent = self.precision_var.get()
+            precision_fraction = precision_percent / 100.0
+            last_estimate = estimates[-1]
+            precision_high = last_estimate * (1 + precision_fraction)
+            precision_low = last_estimate * (1 - precision_fraction)
+
+            series.append({
+                "points": [
+                    (0, precision_low), (x_max, precision_low),
+                    (x_max, precision_high), (0, precision_high),
+                ],
+                "kind": "area",
+                "color": "#f4c489",
+                "stipple": "gray12",
+            })
+            series.append({
+                "points": [(0, precision_high), (x_max, precision_high)],
+                "kind": "line",
+                "color": "#f4c489",
+            })
+            series.append({
+                "points": [(0, precision_low), (x_max, precision_low)],
+                "kind": "line",
+                "color": "#f4c489",
+            })
+            series.append({
+                "points": [(x_max, precision_high)],
+                "kind": "text",
+                "text": f"\u00b1{precision_percent:.1f}%",
+                "color": "#f4c489",
+                "anchor": "se",
+            })
+
+            # La bande de précision peut dépasser le y_max actuel : on l'étend si besoin
+            y_max = max(y_max, precision_high * 1.05)
+
+        self.convergence_plot.set_data(series, x_range=(0, x_max), y_range=(0, y_max))
 
         if estimates:
             self.threshold_frame.configure(
                 text=f"Threshold estimate \u2014 {estimates[-1]:.2f} mT/m (n={len(estimates)})"
             )
-
             current_std = self.controller.current_threshold_std
             if current_std is not None:
                 self.convergence_frame.configure(
@@ -487,13 +630,26 @@ class MainWindow(tk.Tk):
         else:
             self.threshold_frame.configure(text="Threshold estimate")
             self.convergence_frame.configure(text="Convergence")
-
+        
     def _saturation_zone_points(self, x_max_us, y_max):
         """Region below the slew-rate / gradient limit."""
         rise_time_sat_us = (MAX_GRADIENT_MT_PER_M/ MAX_SLEW_RATE_MT_PER_M_PER_MS) * 1000
         rise_time_sat_us = min(rise_time_sat_us, x_max_us)
         return [(0, 0),(rise_time_sat_us, MAX_GRADIENT_MT_PER_M),(x_max_us, MAX_GRADIENT_MT_PER_M),(x_max_us, 0),]
-    
+
+    def _forbidden_zones_in_view(self, x_max_us):
+        """Excluded mechanical resonance tau bands, clipped to the
+        currently visible x range. Returns a list of
+        (freq_hz, tau_lo, tau_hi) tuples."""
+        zones = []
+        for (freq_hz, _tol_hz), (lo, hi) in forbidden_tau_ranges_with_frequencies():
+            lo_clamped = max(0.0, lo)
+            hi_clamped = min(x_max_us, hi)
+            if hi_clamped <= lo_clamped:
+                continue
+            zones.append((freq_hz, lo_clamped, hi_clamped))
+        return zones
+
     def _refresh_strength_duration_plot(self):
         history = self._load_history()
 
@@ -506,12 +662,32 @@ class MainWindow(tk.Tk):
 
         saturation_zone = self._saturation_zone_points(x_max, y_max)
 
+        series = [
+            {"points": saturation_zone, "kind": "area", "color": "#e5e5e5"},
+        ]
+
+        for freq_hz, tau_lo, tau_hi in self._forbidden_zones_in_view(x_max):
+            series.append({
+                "points": [
+                    (tau_lo, 0), (tau_hi, 0), (tau_hi, y_max), (tau_lo, y_max),
+                ],
+                "kind": "area",
+                "color": "#e53935",
+                "stipple": "gray25",
+            })
+            series.append({
+                "points": [((tau_lo + tau_hi) / 2, y_max * 0.95)],
+                "kind": "text",
+                "text": f"{freq_hz:g} Hz",
+                "color": "#b71c1c",
+                "anchor": "n",
+            })
+
+        series.append({"points": stim_points, "kind": "points", "color": "red"})
+        series.append({"points": no_stim_points, "kind": "points", "color": "green"})
+
         self.strength_duration_plot.set_data(
-            [
-                {"points": saturation_zone, "kind": "area", "color": "#e5e5e5"},
-                {"points": stim_points, "kind": "points", "color": "red"},
-                {"points": no_stim_points, "kind": "points", "color": "green"},
-            ],
+            series,
             x_range=(0, x_max),
             y_range=(0, y_max),
         )
