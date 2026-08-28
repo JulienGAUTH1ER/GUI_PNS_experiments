@@ -335,9 +335,12 @@ def save_pns_sequence(pulseq_folder, pulse_index, gradient_mT_per_m, tau_us, axi
         f"{_format_tau_label(tau_us)}_"
         f"{_format_axis_label(axis)}.seq"
     )
+    file_machine = 'pns_pulseq_file'
+    
     out_path = folder / file_name
     try:
         seq.write(str(out_path))
+        seq.write(str(folder.parent / f"{file_machine}.seq"))
     except OSError as error:
         raise PulseqExportError(f"Could not write {out_path}: {error}") from error
 

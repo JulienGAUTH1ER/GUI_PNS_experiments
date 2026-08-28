@@ -161,9 +161,7 @@ class PNSModel:
         self.threshold = threshold
         self.slope = slope
 
-    def fit(self, gradients, stimulated, iterations=500, lr=0.5):
-        """Fit brut 0/1 -- utilisé uniquement pour choisir le prochain
-        gradient (choose_next_gradient), pas pour l'estimation finale."""
+    def fit(self, gradients, stimulated, iterations=500, lr=2.5):
         if len(gradients) < 2:
             return False
         if not self._fit_initialized:
@@ -174,17 +172,7 @@ class PNSModel:
         return True
 
     def fit_to_step(self, gradients, stimulated, g_lim, iterations=500, lr=0.5):
-        """Fit sur la fonction en escalier (ECDF) -- utilisé pour
-        l'estimation finale du seuil (record_response) et pour le
-        bootstrap (threshold_std).
-
-        Comme pour fit(), le tout premier appel initialise threshold/
-        slope à partir de la transition observée dans les données
-        plutôt que de partir de la valeur par défaut arbitraire (45, 5)
-        -- sinon la pente par défaut est trop raide par rapport à
-        l'échelle réelle des gradients testés, et threshold reste
-        bloqué près de 45 pendant toute la phase de grille.
-        """
+        """Only used for the final estimation."""
         step_x, step_y = step_function(gradients, stimulated, g_lim)
         if not step_x:
             return False

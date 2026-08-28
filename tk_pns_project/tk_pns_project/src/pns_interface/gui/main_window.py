@@ -34,6 +34,12 @@ from ..core.hardware import (
 # type an off-grid tau; the exporter also rounds defensively.
 TAU_STEP_US = 10
 
+# Number of consecutive threshold estimates that must stay inside the
+# +/-Precision band before the convergence plot flags the run as
+# stable. This is purely informational -- it never stops or gates the
+# acquisition, the experimenter decides when to stop.
+CONVERGENCE_STABLE_PULSES = 8
+
 
 class MainWindow(tk.Tk):
 
@@ -611,7 +617,7 @@ class MainWindow(tk.Tk):
             if std is not None
         ]
 
-        x_max = self.max_pulses_var.get()
+        x_max = len(estimates) if estimates else self.max_pulses_var.get()
         y_max = max_gradient_for_tau(self.tau_var.get()) * 1.2
 
         series = [
@@ -626,6 +632,8 @@ class MainWindow(tk.Tk):
             last_estimate = estimates[-1]
             precision_high = last_estimate * (1 + precision_fraction)
             precision_low = last_estimate * (1 - precision_fraction)
+
+            y_max = last_estimate * 1.3
 
             series.append({
                 "points": [
@@ -657,8 +665,24 @@ class MainWindow(tk.Tk):
             # La bande de précision peut dépasser le y_max actuel : on l'étend si besoin
             y_max = max(y_max, precision_high * 1.05)
 
+            # Stability flag: last N estimates all within the current
+            # +/-Precision band. Purely informational -- never stops
+            # or gates the acquisition.
+            if len(estimates) > 10 and len(estimates) >= CONVERGENCE_STABLE_PULSES:
+                recent = estimates[-CONVERGENCE_STABLE_PULSES:]
+                is_stable = all(precision_low <= v <= precision_high for v in recent)
+                if is_stable:
+                    series.append({
+                        "points": [(x_max / 2, y_max * 0.92)],
+                        "kind": "text",
+                        "text": (
+                            f"Converged \u2014 stable within \u00b1{precision_percent:.1f}% "
+                            f"over last {CONVERGENCE_STABLE_PULSES} pulses"
+                        ),
+                        "color": "#1a7f37",
+                        "anchor": "n",
+                    })
         self.convergence_plot.set_data(series, x_range=(0, x_max), y_range=(0, y_max))
-
         if estimates:
             self.threshold_frame.configure(
                 text=f"Threshold estimate \u2014 {estimates[-1]:.2f} mT/m (n={len(estimates)})"
