@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- After the first felt stimulation, the exploration makes a single 10 mT/m
+  step (instead of two). The safety ceiling for model-proposed gradients is now
+  the first felt stimulation + 10 mT/m (was + 20).
+
 ## 2026-12-07
 
 ### Added

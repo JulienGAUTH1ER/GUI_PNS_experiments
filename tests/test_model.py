@@ -235,37 +235,38 @@ class TestMaximumLikelihoodFit:
         assert slopes[-1] < 6                                    # towards the sharp truth
 
 
-def test_exploration_finished_after_at_most_two_steps_past_first_stimulation():
+def test_exploration_finished_after_one_step_past_first_stimulation():
     from pns_interface.core.model import exploration_finished
     assert exploration_finished([]) is False
     assert exploration_finished([False, False]) is False          # nothing felt yet
-    assert exploration_finished([False, True]) is False           # felt: 2 small steps allowed
-    assert exploration_finished([False, True, True]) is False     # 1 step done, still allowed
-    assert exploration_finished([False, True, True, True]) is True    # 2 steps done
-    assert exploration_finished([False, True, False]) is True     # bracketed: stop early
+    assert exploration_finished([False, True]) is False           # felt: 1 small step allowed
+    assert exploration_finished([False, True, True]) is True      # 1 step done: over
+    assert exploration_finished([False, True, False]) is True     # bracketed: stop
     # never restarts once finished
     assert exploration_finished([True, True, True, False, False]) is True
 
 
 def test_after_first_stimulation_steps_are_10_not_20():
-    """Felt at 60 -> 70 -> 80 (two 10 mT/m steps), never 80 straight away."""
+    """Felt at 60 -> a single 10 mT/m step to 70, never 80."""
     model = PNSModel()
     g, s = [20.0, 40.0, 60.0], [False, False, True]
     assert model.choose_next_gradient(g, s, len(g), TAU) == 70.0
     g.append(70.0); s.append(True)
-    assert model.choose_next_gradient(g, s, len(g), TAU) == 80.0
+    for seed in range(20):
+        random.seed(seed)
+        assert model.choose_next_gradient(g, s, len(g), TAU) <= 70.0 + 1e-9
 
 
-def test_exploration_stops_after_two_small_steps():
-    """Felt at 60, 70, 80 -> the sweep stops; the next gradient comes from the
-    fit (near the threshold), not from another step upwards (90)."""
+def test_exploration_stops_after_one_small_step():
+    """Felt at 60, 70 -> the sweep stops; the next gradient comes from the
+    fit (near the threshold), not from another step upwards (80)."""
     random.seed(3)
     model = PNSModel()
-    gradients = [20.0, 40.0, 60.0, 70.0, 80.0]
-    stimulated = [False, False, True, True, True]
+    gradients = [20.0, 40.0, 60.0, 70.0]
+    stimulated = [False, False, True, True]
     nxt = model.choose_next_gradient(gradients, stimulated, len(gradients), TAU)
-    assert nxt != 90.0
-    assert nxt < 75.0   # around the estimated 50 % point (~50 mT/m)
+    assert nxt != 80.0
+    assert nxt <= 70.0 + 1e-9   # never above first felt + 10
 
 
 def test_never_more_than_10_above_a_stimulating_gradient_during_exploration():
@@ -286,23 +287,23 @@ def test_exploration_continues_until_first_stimulation_with_20_steps():
     assert model.choose_next_gradient(gradients, stimulated, 4, TAU) == 100.0
 
 
-def test_safety_ceiling_is_first_felt_plus_20():
+def test_safety_ceiling_is_first_felt_plus_10():
     from pns_interface.core.model import safety_ceiling
     assert safety_ceiling([20, 40], [False, False], 200.0) == 200.0       # nothing felt yet
-    assert safety_ceiling([20, 60, 70], [False, True, False], 200.0) == 80.0
-    assert safety_ceiling([60, 40], [True, True], 200.0) == 80.0          # FIRST in time, not lowest
-    assert safety_ceiling([190], [True], 200.0) == 200.0                  # hardware limit still applies
+    assert safety_ceiling([20, 60, 70], [False, True, False], 200.0) == 70.0
+    assert safety_ceiling([60, 40], [True, True], 200.0) == 70.0          # FIRST in time, not lowest
+    assert safety_ceiling([195], [True], 200.0) == 200.0                  # hardware limit still applies
 
 
-def test_never_above_first_felt_plus_20_even_with_contradictory_answers():
+def test_never_above_first_felt_plus_10_even_with_contradictory_answers():
     """60 felt, 70 not, then 'no' to everything: the fit pushes the threshold up
-    (~110 mT/m) but proposals must stay <= 80 mT/m."""
+    (~110 mT/m) but proposals must stay <= 70 mT/m."""
     for seed in range(30):
         random.seed(seed)
         model = PNSModel()
         g, s = [], []
         for _ in range(25):
             x = model.choose_next_gradient(g, s, len(g), TAU)
-            assert x <= 80.0 + 1e-9 or not (True in s), (seed, x)
+            assert x <= 70.0 + 1e-9 or not (True in s), (seed, x)
             g.append(x)
             s.append(round(x) == 60)            # only the 60 is ever felt

@@ -23,20 +23,21 @@ _RIDGE = 0.001
 # Exploration of the gradient range (ascending sweep). It climbs in steps of
 # EXPLORATION_STEP (20 mT/m) until the first stimulation is felt. From then on
 # the subject is close to the threshold, so the sweep only continues with at
-# most EXPLORATION_MAX_STEPS_AFTER_STIM small steps of EXPLORATION_STEP_AFTER_STIM
-# (10 mT/m) -- never a 20 mT/m step above a gradient that already stimulated.
+# most EXPLORATION_MAX_STEPS_AFTER_STIM (= 1) small step of
+# EXPLORATION_STEP_AFTER_STIM (10 mT/m): the exploration never goes more than
+# 10 mT/m above the first gradient that stimulated.
 # The convergence towards the threshold (fit-driven sampling) starts right after.
 EXPLORATION_STEP = 20.0
 EXPLORATION_STEP_AFTER_STIM = 10.0
-EXPLORATION_MAX_STEPS_AFTER_STIM = 2
+EXPLORATION_MAX_STEPS_AFTER_STIM = 1
 
 # Safety ceiling: no proposed gradient may exceed the FIRST gradient at which a
 # stimulation was felt by more than this (mT/m), in any phase of the acquisition.
-CEILING_ABOVE_FIRST_STIM = 20.0
+CEILING_ABOVE_FIRST_STIM = 10.0
 
 
 def safety_ceiling(gradients, stimulated, max_gradient):
-    """Highest gradient that may be proposed: first felt stimulation + 20 mT/m
+    """Highest gradient that may be proposed: first felt stimulation + 10 mT/m
     (capped by the hardware limit). No stimulation felt yet -> only the hardware
     limit applies."""
     for g, s in zip(gradients, stimulated):
@@ -47,7 +48,7 @@ def safety_ceiling(gradients, stimulated, max_gradient):
 
 def exploration_finished(stimulated, max_steps=EXPLORATION_MAX_STEPS_AFTER_STIM):
     """True once the ascending sweep is over: a stimulation has been felt AND
-    either `max_steps` further (10 mT/m) steps were made since, or one of them
+    either `max_steps` further (10 mT/m) step(s) were made since, or one of them
     was not stimulated (the threshold is then bracketed). Stateless on
     purpose: the history alone decides, so the exploration can never restart."""
     stimulated = list(stimulated)
