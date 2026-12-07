@@ -1,0 +1,6 @@
+# Runtime dependencies. Tkinter ships with Python (on some Linux
+# distributions install python3-tk).
+numpy
+pypulseq
+# Optional: only used to plot a sequence (scripts/plot_sequence.py)
+matplotlib

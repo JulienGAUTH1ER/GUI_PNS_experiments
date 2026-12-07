@@ -1,0 +1,37 @@
+# Changelog
+
+## 2026-12-07
+
+### Added
+- Manual gradient. The operator can type the gradient of each pulse, pre-filled
+  with the model's suggestion, and can switch it on or off in the middle of a
+  series. Manual gradients go through the same safeguards: range, forbidden
+  rise time, harmonic ceiling, then `validate_seq_file`. A refused value creates
+  no file. Not available in Auto rise time mode.
+- A green "Please send the gradient pulse" message after each response, once the
+  next safe pulse is ready.
+- Tests for the axis-dependent limit, the manual gradient and real-Tk GUI
+  scenarios.
+
+### Changed
+- The hardware limit now applies per physical channel:
+  `max_gradient_for_tau(tau, axis)` divides the channel limit by the largest
+  axis weight. Plots, clamp, model, export and forbidden-rise-time checks follow
+  the selected axis.
+- Response buttons are larger.
+- The Parameters panel keeps its height on small or full screens, so the
+  response buttons stay visible.
+- The manual-gradient field is shown only when "Manual gradient" is ticked.
+- The strength-duration plot is now top-right and the logistic fit
+  bottom-right.
+- Repository restructured: one copy of the code at the root, README,
+  CHANGELOG, requirements and `.gitignore`. Zipped snapshots removed; they
+  remain in the git history.
+
+## Earlier versions
+- 2026-12-02: chronaxie / rheobase formulation.
+- 2026-11-29: corrections proposed by Wissal (v4).
+- 2026-11-23: v1.4.
+- 2026-08-28: v1.3.
+- 2026-08-26: v1.1, v1.0.
+- 2026-08-25: MVP of the GUI.

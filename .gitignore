@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Tests
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Experiment data (subject data, generated sequences): never committed
+Pulseq_files/
+Saved_files/
+*.seq
+pns_history.csv
+
+# Archives
+*.zip
