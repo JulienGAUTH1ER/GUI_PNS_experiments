@@ -14,6 +14,11 @@
   train, so a silent lead-in or tail cannot dilute the amplitudes.
 
 ### Changed
+- PsychoPy cue: a fixation cross is shown at rest; an empty white ring
+  appears around it on each trigger (replaces the circle turning green).
+  The trigger key is "=" (Martinos trigger interface), read system-wide so
+  the cue window needs no keyboard focus.
+- "Visual cue trigger" is ticked at every launch.
 - "Manual gradient" is ticked by default, so the gradient field is shown at
   launch. Each pulse is generated at once with the model's suggestion; a typed
   value replaces it automatically, without Enter. The "Apply" button is

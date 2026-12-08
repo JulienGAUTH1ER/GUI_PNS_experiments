@@ -303,6 +303,16 @@ def test_switch_to_manual_mid_series(win):
     assert [f.name for f in win.pulseq_dir.iterdir()] == ["pns_pulse.seq"]
 
 
+def test_visual_cue_on_by_default(tmp_path, win):
+    assert win.cue_var.get() is True
+    assert _state(win.cue_delay_spinbox) == "normal"
+    _model_mode(win)
+    win.start_acquisition()
+    from pns_interface.core.seq_validator import parse_seq
+    parsed = parse_seq(win.pulseq_dir / "pns_pulse.seq")
+    assert parsed.n_triggers == 1 and parsed.lead_in_s == pytest.approx(1.0)
+
+
 def test_visual_cue_option(win):
     from pns_interface.core.seq_validator import parse_seq
     win.cue_var.set(True)

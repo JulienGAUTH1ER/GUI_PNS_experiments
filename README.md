@@ -26,8 +26,8 @@ thresholds measured at several rise times give the strength-duration curve
   (200 mT/m on X, 282.8 on [1,1,0], 346.4 on [1,1,1]).
 - **Visual cue (anti-startle)**: optionally, each `.seq` starts with an output
   trigger followed by a programmable delay (default 1 s) before the test
-  waveform. Through the trigger box, PsychoPy turns a white circle green just
-  before the stimulation (`scripts/psychopy_cue.py`).
+  waveform. Through the trigger box, PsychoPy shows a white ring around a
+  fixation cross just before the stimulation (`scripts/psychopy_cue.py`).
 - **Live plots**: strength-duration curve with forbidden zones, logistic fit,
   convergence of the threshold estimate, and a spectrum window.
 - **Autosave**: per-subject pulse history (CSV) and acquisition summary.
@@ -79,15 +79,16 @@ python run.py
 The scanner plays the sequence, which sends a trigger to the laptop running
 PsychoPy via the trigger box, which then updates the projector display.
 
-1. In the GUI, tick **Visual cue trigger** and set **Delay before pulse (s)**
+1. In the GUI, **Visual cue trigger** is ticked by default (untick it for a
+   sequence without trigger). Set **Delay before pulse (s)**
    (0.1-10 s, ~1 s recommended). Each `.seq` then starts with a digital output
    trigger (channel `ext1` by default), followed by that delay without any
    gradient, then the test waveform.
 2. On the PsychoPy laptop, open `scripts/psychopy_cue.py` in PsychoPy
    (Coder view) and set `TRIGGER_KEY` (key sent by the trigger box) and
-   `SCREEN` (projector). Run it before the session: a white circle is shown.
-   It turns green when a trigger arrives, i.e. *delay* seconds before the
-   stimulation. Trigger times are logged in `~/pns_cue_logs/`.
+   `SCREEN` (projector). Run it before the session: a fixation cross is
+   shown. A white ring appears around it when a trigger arrives, i.e. *delay*
+   seconds before the stimulation, for `CUE_HOLD_S` seconds. Trigger times are logged in `~/pns_cue_logs/`.
 3. Without a scanner, press the trigger key to test the display.
 
 The second safeguard accepts only this lead-in: output triggers, in blocks

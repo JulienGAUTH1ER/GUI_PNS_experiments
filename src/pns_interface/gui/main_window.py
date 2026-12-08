@@ -282,7 +282,8 @@ class MainWindow(tk.Tk):
         # then a programmable delay before the test waveform.
         cue_frame = ttk.Frame(section)
         cue_frame.grid(row=row, column=0, columnspan=4, sticky="w", pady=(2, 0))
-        self.cue_var = tk.BooleanVar(value=bool(self.settings.get("cue_enabled", False)))
+        # Ticked at every launch (the delay is remembered between sessions).
+        self.cue_var = tk.BooleanVar(value=True)
         self.cue_check = ttk.Checkbutton(
             cue_frame, text="Visual cue trigger", variable=self.cue_var,
             command=self._on_cue_toggled,
@@ -1521,7 +1522,6 @@ class MainWindow(tk.Tk):
         self.settings.set("gz", self.gz_var.get())
         self.settings.set("pulseq_folder", self.pulseq_folder_var.get())
         if hasattr(self, "cue_var"):
-            self.settings.set("cue_enabled", bool(self.cue_var.get()))
             try:
                 self.settings.set("cue_delay_s", float(self.cue_delay_var.get()))
             except (tk.TclError, ValueError):
