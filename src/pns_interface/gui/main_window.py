@@ -60,7 +60,8 @@ class RiseTimePlot(CanvasPlot):
         return super()._nice_ticks(vmin, vmax, target_count)
 
 
-SEND_PULSE_MESSAGE = "Please send the gradient pulse"
+# Pause after the last keystroke before a typed manual gradient is applied.
+MANUAL_APPLY_DELAY_MS = 800
 
 
 class MainWindow(tk.Tk):
@@ -94,17 +95,16 @@ class MainWindow(tk.Tk):
         # planner only exists while an automatic session is running.
         self.auto_var = tk.BooleanVar(value=False)
         self._auto_planner = None
-        # Manual gradient: the user types the gradient of each pulse (the
-        # model's suggestion pre-fills the field). Same safeguards as a
-        # proposed gradient. Not available in auto rise-time mode.
-        self.manual_var = tk.BooleanVar(value=False)
+        # Manual gradient: each pulse is generated at once with the model's
+        # suggestion, shown in the field; a value typed there replaces it
+        # automatically (no Enter / Apply). Same safeguards as a proposed
+        # gradient. Not available in auto rise-time mode.
+        self.manual_var = tk.BooleanVar(value=True)
         self.manual_gradient_var = tk.StringVar(value="")
         self.manual_limit_var = tk.StringVar(value="")
         self.manual_error_var = tk.StringVar(value="")
-        # Green "Please send the gradient pulse" shown after each response,
-        # once the next safe pulse is ready (cleared on stop / end).
-        self.send_message_var = tk.StringVar(value="")
-        self._responded = False
+        self._manual_apply_job = None        # pending automatic apply (after id)
+        self._setting_manual_value = False   # True while the program fills the field
 
         # Four quadrants: Parameters (top-left), Strength-duration
         # (top-right), Convergence (bottom-left), Threshold estimate
@@ -383,7 +383,7 @@ class MainWindow(tk.Tk):
             "write", lambda *_: self._show_if_text(
                 self.warning_label, self.warning_var, after=self._warning_anchor))
 
-        # Manual-gradient widgets: shown only while "Manual gradient" is checked.
+        # Manual-gradient widgets: shown while "Manual gradient" is checked (default).
         self.manual_frame = ttk.Frame(section)
         manual_row = ttk.Frame(self.manual_frame)
         manual_row.pack(pady=(2, 0))
@@ -391,12 +391,13 @@ class MainWindow(tk.Tk):
         self.manual_entry = ttk.Entry(
             manual_row, textvariable=self.manual_gradient_var, width=9, state="disabled")
         self.manual_entry.pack(side="left")
-        self.manual_entry.bind("<Return>", lambda _e: self._apply_manual_gradient())
-        self.manual_entry.bind("<KP_Enter>", lambda _e: self._apply_manual_gradient())
-        self.manual_apply_button = ttk.Button(
-            manual_row, text="Apply", command=self._apply_manual_gradient, state="disabled")
-        self.manual_apply_button.pack(side="left", padx=4)
-        ttk.Label(manual_row, textvariable=self.manual_limit_var).pack(side="left", padx=(4, 0))
+        # A typed value is applied on its own after a short pause; Enter or
+        # leaving the field applies it at once.
+        self.manual_gradient_var.trace_add("write", lambda *_: self._on_manual_value_edited())
+        self.manual_entry.bind("<Return>", lambda _e: self._flush_manual_edit())
+        self.manual_entry.bind("<KP_Enter>", lambda _e: self._flush_manual_edit())
+        self.manual_entry.bind("<FocusOut>", lambda _e: self._flush_manual_edit())
+        ttk.Label(manual_row, textvariable=self.manual_limit_var).pack(side="left", padx=(8, 0))
         self.manual_error_label = tk.Label(
             self.manual_frame, textvariable=self.manual_error_var, fg="#b00020",
             font=("TkDefaultFont", 10, "bold"), wraplength=520, justify="center",
@@ -404,14 +405,10 @@ class MainWindow(tk.Tk):
         self.manual_error_var.trace_add(
             "write", lambda *_: self._show_if_text(self.manual_error_label, self.manual_error_var))
 
-        self.send_message_label = tk.Label(
-            section, textvariable=self.send_message_var, fg="#1b8a2f",
-            font=("TkDefaultFont", 16, "bold"),
-        )
-        self.send_message_label.pack(pady=(2, 2))
         self._response_section = section
 
         buttons = ttk.Frame(section)
+        self._response_buttons = buttons
         buttons.pack(fill="x", padx=8, pady=(0, 6))
         buttons.columnconfigure(0, weight=1, uniform="response")
         buttons.columnconfigure(1, weight=1, uniform="response")
@@ -634,8 +631,6 @@ class MainWindow(tk.Tk):
     # ------------------------------------------------------------------
 
     def start_acquisition(self):
-        self._responded = False
-        self._clear_send_message()
         if self.auto_var.get():
             self._start_auto_session()
         else:
@@ -748,7 +743,6 @@ class MainWindow(tk.Tk):
             self._skip_current_rise_time()
             return
         self._is_running = False
-        self._clear_send_message()
         self._update_auto_controls()
         self.harmonic_toggle_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
@@ -783,7 +777,6 @@ class MainWindow(tk.Tk):
             # Second safeguard rejected the sequence: no .seq file was created.
             # The Spectrum window keeps showing the withdrawn pulse and why.
             self._log(f"SEQUENCE REJECTED (no .seq file created) -- {error}", level="error")
-            self._clear_send_message()
             self.abort_auto_session()
             self.gradient_label_var.set("Proposed gradient: REJECTED (see log)")
             messagebox.showerror(
@@ -797,14 +790,9 @@ class MainWindow(tk.Tk):
         self.gradient_label_var.set(f"Proposed gradient: {gradient:.1f} mT/m")
         self._on_pulse_ready()
 
-    def _clear_send_message(self):
-        self.send_message_var.set("")
-
     def _on_pulse_ready(self):
         """A safe pulse (validated .seq) is ready: report it and enable the
         response buttons."""
-        if self._responded and self._is_running:
-            self.send_message_var.set(SEND_PULSE_MESSAGE)
         warnings = self.controller.last_harmonic_warnings
         if warnings:
             text = ("WARNING: forbidden harmonic in the generated sequence -- "
@@ -868,11 +856,12 @@ class MainWindow(tk.Tk):
             self._log("Manual gradient is not available with Auto rise time: "
                       "the gradient is chosen by the model.", level="error")
         elif self.manual_var.get():
-            self._log("Manual gradient: ON -- type the gradient of each pulse "
-                      "(pre-filled with the model's suggestion), then Apply.")
+            self._log("Manual gradient: ON -- each pulse starts with the model's "
+                      "suggestion; type another value to replace it (applied automatically).")
             if self._is_running:
                 self._enter_manual_mid_run()
         else:
+            self._cancel_manual_apply()
             self._log("Manual gradient: OFF -- the model chooses the gradient.")
             if self._is_running and self.controller.current_gradient is None \
                     and self._auto_planner is None:
@@ -889,7 +878,7 @@ class MainWindow(tk.Tk):
         if current is None:
             self._await_manual_gradient()
             return
-        self.manual_gradient_var.set(f"{current:.1f}")
+        self._set_manual_value(f"{current:.1f}")
         self._show_manual_limit()
         self.manual_error_var.set("")
 
@@ -904,7 +893,7 @@ class MainWindow(tk.Tk):
     def _update_manual_visibility(self):
         if self.manual_var.get():
             if not self.manual_frame.winfo_manager():
-                self.manual_frame.pack(before=self.send_message_label)
+                self.manual_frame.pack(before=self._response_buttons)
         else:
             self.manual_frame.pack_forget()
 
@@ -920,27 +909,66 @@ class MainWindow(tk.Tk):
                     and not self.controller.is_finished())
         state = "normal" if editable else "disabled"
         self.manual_entry.configure(state=state)
-        self.manual_apply_button.configure(state=state)
+        if not editable:
+            self._cancel_manual_apply()
         if not self._is_running:
             self.manual_limit_var.set("")
             self.manual_error_var.set("")
 
     def _await_manual_gradient(self):
-        """Manual mode: no pulse is generated until the user applies a
-        gradient; the field is pre-filled with the model's suggestion."""
+        """Manual mode: the next pulse is generated at once with the model's
+        suggestion, shown in the field; the user may type another value,
+        which then replaces it (see _on_manual_value_edited)."""
         self.stim_yes_button.configure(state="disabled")
         self.stim_no_button.configure(state="disabled")
-        self._clear_send_message()
         suggestion = self.controller.suggest_next_gradient()
-        self.manual_gradient_var.set(f"{suggestion:.1f}" if suggestion is not None else "")
+        self._set_manual_value(f"{suggestion:.1f}" if suggestion is not None else "")
         self._show_manual_limit()
         self.manual_error_var.set("")
         self.warning_var.set("")
-        self.gradient_label_var.set(
-            f"Suggested gradient: {suggestion:.1f} mT/m -- enter or confirm, then Apply")
         self.status_label_var.set(
             f"Pulse {self.controller.current_pulse + 1} / {self.controller.max_pulses} ")
         self._update_manual_controls()
+        if suggestion is not None:
+            self._apply_manual_gradient()
+        # Ready to type: a new value replaces the selected suggestion.
+        self.manual_entry.focus_set()
+        self.manual_entry.select_range(0, "end")
+
+    def _set_manual_value(self, text):
+        """Fill the field from the program (not a user edit)."""
+        self._setting_manual_value = True
+        try:
+            self.manual_gradient_var.set(text)
+        finally:
+            self._setting_manual_value = False
+
+    def _cancel_manual_apply(self):
+        if self._manual_apply_job is not None:
+            self.after_cancel(self._manual_apply_job)
+            self._manual_apply_job = None
+
+    def _on_manual_value_edited(self):
+        """The user is typing a gradient: the pulse that was ready no longer
+        matches the field, so it is withdrawn at once (file removed, response
+        buttons off); the new value is applied after a short pause."""
+        if self._setting_manual_value or not (
+                self._is_running and self._manual_mode()) or self.controller.is_finished():
+            return
+        self._cancel_manual_apply()
+        if self.controller.current_gradient is not None:
+            self.controller.withdraw_current_pulse()
+        self.stim_yes_button.configure(state="disabled")
+        self.stim_no_button.configure(state="disabled")
+        self.gradient_label_var.set("Gradient being changed...")
+        self._manual_apply_job = self.after(MANUAL_APPLY_DELAY_MS, self._flush_manual_edit)
+
+    def _flush_manual_edit(self):
+        """Apply a pending typed value now (pause elapsed, Enter, focus out)."""
+        if self._manual_apply_job is None and self.controller.current_gradient is not None:
+            return   # nothing typed since the last applied value
+        self._cancel_manual_apply()
+        self._apply_manual_gradient()
 
     def _show_manual_limit(self):
         limit = self.controller.manual_gradient_limit()
@@ -951,18 +979,17 @@ class MainWindow(tk.Tk):
         controller has withdrawn the previous file too)."""
         self.stim_yes_button.configure(state="disabled")
         self.stim_no_button.configure(state="disabled")
-        self._clear_send_message()
-        self.gradient_label_var.set("No pulse ready -- enter a valid gradient, then Apply")
+        self.gradient_label_var.set("No pulse ready -- enter a valid gradient")
 
     def _apply_manual_gradient(self):
+        self._cancel_manual_apply()
         if not (self._is_running and self._manual_mode()) or self.controller.is_finished():
             return
         text = self.manual_gradient_var.get().strip().replace(",", ".")
         try:
             gradient = float(text)
         except ValueError:
-            self.manual_error_var.set(f"Invalid gradient '{text}': enter a number in mT/m.")
-            return
+            gradient = text   # refused below; any previous pulse is withdrawn
         try:
             gradient = self.controller.apply_manual_gradient(gradient)
         except ManualGradientError as error:
@@ -990,8 +1017,6 @@ class MainWindow(tk.Tk):
 
     def _record_response(self, stimulated):
         self.controller.record_response(stimulated, tau_us=self.tau_var.get())
-        self._responded = True
-        self._clear_send_message()
 
         self._append_to_history(
             gradient=self.controller.gradient_values[-1],
@@ -1035,7 +1060,6 @@ class MainWindow(tk.Tk):
 
     def _finish_acquisition(self):
         self._is_running = False
-        self._clear_send_message()
         self._update_auto_controls()
         self.harmonic_toggle_button.configure(state="normal")
         self.stim_yes_button.configure(state="disabled")
@@ -1128,7 +1152,6 @@ class MainWindow(tk.Tk):
         now, keep what was measured (threshold if at least one stimulation
         was felt, otherwise "no threshold") and go on with the next one."""
         self._is_running = False
-        self._clear_send_message()
         self.stim_yes_button.configure(state="disabled")
         self.stim_no_button.configure(state="disabled")
         self.gradient_label_var.set("Proposed gradient: -- mT/m")

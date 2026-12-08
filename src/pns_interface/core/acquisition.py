@@ -194,14 +194,19 @@ class AcquisitionController:
             return None
         reason = self.check_manual_gradient(gradient)
         if reason is not None:
-            self.current_gradient = None
-            self.current_pulse_seq_path = None
-            self.last_rejection = None
-            if self.pulseq_folder:
-                # never leave the previous pulse's file to be played instead
-                remove_pns_sequence(self.pulseq_folder)
+            # never leave the previous pulse's file to be played instead
+            self.withdraw_current_pulse()
             raise ManualGradientError(reason)
         return self._deliver(float(gradient))
+
+    def withdraw_current_pulse(self):
+        """No pulse is ready any more: forget it and remove its .seq file
+        from the Pulseq folder, so it cannot be played."""
+        self.current_gradient = None
+        self.current_pulse_seq_path = None
+        self.last_rejection = None
+        if self.pulseq_folder:
+            remove_pns_sequence(self.pulseq_folder)
 
     def _deliver(self, gradient):
         """Store `gradient` as the current pulse and generate its sequence

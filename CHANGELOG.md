@@ -14,6 +14,12 @@
   train, so a silent lead-in or tail cannot dilute the amplitudes.
 
 ### Changed
+- "Manual gradient" is ticked by default, so the gradient field is shown at
+  launch. Each pulse is generated at once with the model's suggestion; a typed
+  value replaces it automatically, without Enter. The "Apply" button is
+  removed. While a value is being typed, the previous pulse is withdrawn (file
+  removed, response buttons disabled).
+- The green "Please send the gradient pulse" message is removed.
 - After the first felt stimulation, the exploration makes a single 10 mT/m
   step (instead of two). The safety ceiling for model-proposed gradients is now
   the first felt stimulation + 10 mT/m (was + 20).

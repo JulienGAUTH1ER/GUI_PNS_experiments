@@ -8,9 +8,6 @@ pytest.importorskip("pypulseq")
 from pns_interface.config.settings import AppSettings  # noqa: E402
 from pns_interface.gui import main_window as mw  # noqa: E402
 
-SEND_MESSAGE = "Please send the gradient pulse"
-
-
 @pytest.fixture
 def win(tmp_path, monkeypatch):
     monkeypatch.setattr(mw, "AppSettings", lambda: AppSettings(tmp_path / "settings.json"))
@@ -46,8 +43,16 @@ def _state(widget):
     return str(widget.cget("state"))
 
 
-def _send_message(win):
-    return win.send_message_var.get() if hasattr(win, "send_message_var") else ""
+def _model_mode(win):
+    """Untick "Manual gradient" (ticked by default): the model proposes."""
+    win.manual_var.set(False)
+    win._on_manual_toggled()
+
+
+def _all_widgets(widget):
+    yield widget
+    for child in widget.winfo_children():
+        yield from _all_widgets(child)
 
 
 # ----------------------------------------------------------------------
@@ -71,10 +76,10 @@ def test_manual_flow(win):
     win._on_manual_toggled()
     win.start_acquisition()
     assert win._is_running
-    # pre-filled with the suggestion, nothing generated yet, buttons off
-    assert float(win.manual_gradient_var.get()) > 0
-    assert list(win.pulseq_dir.iterdir()) == []
-    assert _state(win.stim_yes_button) == "disabled"
+    # suggestion shown AND generated at once: no key to press
+    assert float(win.manual_gradient_var.get()) == pytest.approx(win.controller.current_gradient)
+    assert [f.name for f in win.pulseq_dir.iterdir()] == ["pns_pulse.seq"]
+    assert _state(win.stim_yes_button) == "normal"
     assert _state(win.manual_entry) == "normal"
     assert "200.0" in win.manual_limit_var.get()
     assert _state(win.manual_check) == "normal"          # can be toggled while running
@@ -98,8 +103,9 @@ def test_manual_flow(win):
     assert win.controller.gradient_values == [42.5]
     history = win._load_history()
     assert history[-1]["gradient_mT_m"] == pytest.approx(42.5)
-    # next pulse: waiting for a new manual value again
-    assert _state(win.stim_yes_button) == "disabled"
+    # next pulse: generated at once with the new suggestion
+    assert _state(win.stim_yes_button) == "normal"
+    assert float(win.manual_gradient_var.get()) == pytest.approx(win.controller.current_gradient)
     assert _state(win.manual_entry) == "normal"
 
     win.stop_acquisition()
@@ -133,6 +139,7 @@ def test_manual_disabled_in_auto_mode(win):
 
 
 def test_model_mode_unchanged(win):
+    _model_mode(win)
     win.start_acquisition()
     assert _state(win.stim_yes_button) == "normal"
     assert _state(win.manual_entry) == "disabled"
@@ -140,44 +147,71 @@ def test_model_mode_unchanged(win):
 
 
 # ----------------------------------------------------------------------
-# Step 3: green message + big buttons
+# Step 3: no "send" message, no Apply button, big buttons
 # ----------------------------------------------------------------------
 
-def test_send_message_after_each_response(win):
+def test_manual_gradient_by_default(win):
+    assert win.manual_var.get() is True
+    win.deiconify()
+    win.update()
+    assert win.manual_frame.winfo_manager() == "pack"     # shown at launch
     win.start_acquisition()
-    assert _send_message(win) == ""                       # no response yet
-    for i, answer in enumerate((False, True, False)):
-        win._record_response(answer)
-        assert _send_message(win) == SEND_MESSAGE, i
-    assert win.send_message_label.cget("fg") == "#1b8a2f"
-    win._record_response(False)                           # 4th = max pulses -> finished
-    assert not win._is_running
-    assert _send_message(win) == ""
+    # the suggestion is shown and its pulse generated, no key to press
+    assert float(win.manual_gradient_var.get()) == pytest.approx(win.controller.current_gradient)
+    assert [f.name for f in win.pulseq_dir.iterdir()] == ["pns_pulse.seq"]
+    assert _state(win.stim_yes_button) == "normal"
 
 
-def test_send_message_cleared_on_stop(win):
+def test_typed_value_applied_without_enter(win):
+    import time
     win.start_acquisition()
-    win._record_response(False)
-    assert _send_message(win) == SEND_MESSAGE
-    win.stop_acquisition()
-    assert _send_message(win) == ""
+    win.manual_gradient_var.set("55")                     # as if typed
+    # the previous pulse is withdrawn at once: nothing can be played or answered
+    assert win.controller.current_gradient is None
+    assert list(win.pulseq_dir.iterdir()) == []
+    assert _state(win.stim_yes_button) == "disabled"
+    deadline = time.monotonic() + 5
+    while win._manual_apply_job is not None and time.monotonic() < deadline:
+        win.update()
+        time.sleep(0.02)
+    assert win.controller.current_gradient == 55
+    assert [f.name for f in win.pulseq_dir.iterdir()] == ["pns_pulse.seq"]
+    assert _state(win.stim_yes_button) == "normal"
+    # a refused typed value leaves no pulse at all
+    win.manual_gradient_var.set("")
+    win._flush_manual_edit()
+    assert "number" in win.manual_error_var.get()
+    assert list(win.pulseq_dir.iterdir()) == []
+    assert _state(win.stim_yes_button) == "disabled"
 
 
-def test_send_message_manual_only_once_pulse_is_safe(win):
-    win.manual_var.set(True)
-    win._on_manual_toggled()
+def test_no_apply_button_nor_pulse_message(win):
+    assert not hasattr(win, "send_message_var")
+    assert not hasattr(win, "manual_apply_button")
+    for widget in _all_widgets(win):
+        try:
+            text = str(widget.cget("text"))
+        except tk.TclError:
+            continue
+        assert text != "Apply"
+        assert "send the gradient pulse" not in text.lower()
+    # Enter (main and keypad) applies the value
+    assert win.manual_entry.bind("<Return>")
+    assert win.manual_entry.bind("<KP_Enter>")
+
+
+def test_enter_key_applies_manual_gradient(win):
+    win.deiconify()
     win.start_acquisition()
+    win.update()
     win.manual_gradient_var.set("30")
-    win._apply_manual_gradient()
-    assert _send_message(win) == ""                       # first pulse: no response yet
-    win._record_response(False)
-    assert _send_message(win) == ""                       # waiting for the next value
-    win.manual_gradient_var.set("999")
-    win._apply_manual_gradient()
-    assert _send_message(win) == ""                       # refused: nothing to send
-    win.manual_gradient_var.set("35")
-    win._apply_manual_gradient()
-    assert _send_message(win) == SEND_MESSAGE
+    win.manual_entry.focus_force()
+    win.update()
+    win.manual_entry.event_generate("<Return>")
+    win.update()
+    assert win.controller.current_gradient == 30
+    assert [f.name for f in win.pulseq_dir.iterdir()] == ["pns_pulse.seq"]
+    assert _state(win.stim_yes_button) == "normal"
 
 
 def test_response_buttons_are_big(win):
@@ -194,7 +228,7 @@ def test_response_buttons_are_big(win):
     assert win.stim_yes_button.winfo_height() > 40
 
 
-def test_auto_mode_model_chooses_and_message_shown(win):
+def test_auto_mode_model_chooses(win):
     win.auto_var.set(True)
     win._on_auto_toggled()
     win.start_acquisition()
@@ -203,26 +237,25 @@ def test_auto_mode_model_chooses_and_message_shown(win):
     assert _state(win.manual_entry) == "disabled"
     assert _state(win.stim_yes_button) == "normal"        # model proposed a safe pulse
     win._record_response(False)
-    assert _send_message(win) == SEND_MESSAGE
     win.abort_auto_session()
-    assert _send_message(win) == ""
     assert _state(win.manual_check) == "normal" or win.auto_var.get()
 
 
 def test_manual_widgets_shown_only_when_checked(win):
     win.deiconify()
     win.update()
-    assert not win.manual_frame.winfo_manager()           # hidden by default
+    assert win.manual_frame.winfo_manager() == "pack"     # shown by default
+    assert win.manual_entry.winfo_ismapped()
+    _model_mode(win)
+    win.update()
+    assert not win.manual_frame.winfo_manager()
     assert not win.manual_entry.winfo_ismapped()
     win.manual_var.set(True)
     win._on_manual_toggled()
     win.update()
     assert win.manual_frame.winfo_manager() == "pack"
-    assert win.manual_entry.winfo_ismapped()
-    win.manual_var.set(False)
-    win._on_manual_toggled()
-    win.update()
-    assert not win.manual_frame.winfo_manager()
+    # still placed above the response buttons
+    assert win.manual_frame.winfo_rooty() < win.stim_yes_button.winfo_rooty()
 
 
 def test_response_buttons_visible_on_small_screen(win):
@@ -240,6 +273,7 @@ def test_response_buttons_visible_on_small_screen(win):
 
 def test_switch_to_manual_mid_series(win):
     """Start in model mode, then choose the gradient freely within the series."""
+    _model_mode(win)
     win.start_acquisition()
     proposed = win.controller.current_gradient
     win._record_response(False)
@@ -253,7 +287,6 @@ def test_switch_to_manual_mid_series(win):
     win.manual_gradient_var.set("123")
     win._apply_manual_gradient()
     assert win.controller.current_gradient == 123
-    assert _send_message(win) == SEND_MESSAGE
     win._record_response(True)
     assert win.controller.gradient_values == [proposed, 123]
     # out of range value: refused, no pulse ready, no file
@@ -262,7 +295,6 @@ def test_switch_to_manual_mid_series(win):
     assert "hardware limit" in win.manual_error_var.get()
     assert _state(win.stim_yes_button) == "disabled"
     assert list(win.pulseq_dir.iterdir()) == []
-    assert _send_message(win) == ""
     # back to the model: it proposes the next pulse immediately
     win.manual_var.set(False)
     win._on_manual_toggled()
@@ -276,6 +308,7 @@ def test_visual_cue_option(win):
     win.cue_var.set(True)
     win.cue_delay_var.set(1.2)
     win._on_cue_toggled()
+    _model_mode(win)
     win.start_acquisition()
     assert win.controller.cue_delay_s == pytest.approx(1.2)
     assert _state(win.cue_check) == "disabled"            # fixed during an acquisition

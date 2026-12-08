@@ -13,9 +13,12 @@ thresholds measured at several rise times give the strength-duration curve
 - **Adaptive acquisition**: ascending exploration sweep, then convergence
   towards the 50 % stimulation point (maximum-likelihood logistic fit,
   bootstrap uncertainty).
-- **Manual gradient**: the operator can type the gradient of any pulse, also in
-  the middle of a series, pre-filled with the model's suggestion. It goes through
-  the same safeguards as a model-proposed gradient.
+- **Manual gradient** (on by default): each pulse is generated at once with the
+  model's suggestion, shown in the gradient field. Typing another value replaces
+  it automatically (no key to press): the previous pulse is withdrawn as soon as
+  the field changes, and the new one is generated after a short pause. It can be
+  switched off (the model then chooses) or on again in the middle of a series,
+  and goes through the same safeguards as a model-proposed gradient.
 - **Auto rise time**: rise times chosen automatically (150 / 400 us, then
   search and dichotomy) to build the strength-duration curve.
 - **Axis-aware hardware limit**: 200 mT/m and 900 T/m/s apply *per physical
@@ -64,12 +67,12 @@ python run.py
    and subject ID.
 2. Choose the **Pulseq folder** (where the scanner reads `pns_pulse.seq`) and the
    **Save folder** (history and summaries).
-3. Click **Start**. Play the pulse on the scanner, then answer with
-   **Stimulation felt** / **No stimulation**. After each answer, the green
-   *Please send the gradient pulse* message appears when the next pulse is
-   ready.
-4. Optionally tick **Manual gradient** to type the gradient yourself, then
-   click **Apply** or press Enter.
+3. Click **Start**. With **Manual gradient** ticked (default), the pulse is
+   generated with the model's suggestion, shown in the gradient field. To test
+   another value, just type it: it is applied automatically (about 1 s after
+   the last keystroke). Untick it to let the model choose every gradient.
+4. Play the pulse on the scanner, then answer with **Stimulation felt** /
+   **No stimulation**.
 
 ### Visual cue with PsychoPy
 
