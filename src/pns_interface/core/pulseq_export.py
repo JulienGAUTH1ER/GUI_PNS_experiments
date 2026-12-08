@@ -24,6 +24,17 @@ from pathlib import Path
 
 from .hardware import MAX_GRADIENT_MT_PER_M, MAX_SLEW_T_PER_M_PER_S, PLATEAU_DURATION_US, N_LOBES
 
+# Visual cue (anti-startle): a digital output trigger at the very start of the
+# sequence, followed by a programmable silent delay before the test waveform.
+# The scanner sends the trigger to the trigger box -> PsychoPy turns the cue
+# green; the gradients start `cue_delay_s` later.
+DEFAULT_CUE_DELAY_S = 1.0
+MIN_CUE_DELAY_S = 0.1
+MAX_CUE_DELAY_S = 10.0
+DEFAULT_CUE_TRIGGER_CHANNEL = "ext1"        # Pulseq output channel: ext1, osc0 or osc1
+CUE_TRIGGER_CHANNELS = ("ext1", "osc0", "osc1")
+CUE_TRIGGER_DURATION_S = 100e-6
+
 class PulseqExportError(Exception):
     """Raised when a .seq file could not be built or written."""
 
@@ -102,8 +113,16 @@ def build_pns_test_sequence(
     inter_pulse_delay_s=0.0,
     max_grad_mT_per_m=MAX_GRADIENT_MT_PER_M,
     max_slew_T_per_m_per_s=MAX_SLEW_T_PER_M_PER_S,
+    cue_delay_s=None,
+    cue_trigger_channel=DEFAULT_CUE_TRIGGER_CHANNEL,
 ):
     """Build a Pulseq Sequence for one PNS test point.
+
+    cue_delay_s       : None (default) = no visual cue. Otherwise the
+                         sequence starts with a digital output trigger on
+                         `cue_trigger_channel` (for the PsychoPy cue), then
+                         `cue_delay_s` seconds without any gradient, then
+                         the test waveform.
 
     gradient_mT_per_m : plateau amplitude of the trapezoid (mT/m), i.e.
                          the magnitude of the resulting gradient vector
@@ -141,6 +160,15 @@ def build_pns_test_sequence(
         raise PulseqExportError("tau_us must be positive")
     if flat_time_us is not None and flat_time_us < 0:
         raise PulseqExportError("flat_time_us must be non-negative")
+    if cue_delay_s is not None:
+        if not MIN_CUE_DELAY_S <= cue_delay_s <= MAX_CUE_DELAY_S:
+            raise PulseqExportError(
+                f"cue delay must be between {MIN_CUE_DELAY_S:g} and "
+                f"{MAX_CUE_DELAY_S:g} s, got {cue_delay_s!r}")
+        if cue_trigger_channel not in CUE_TRIGGER_CHANNELS:
+            raise PulseqExportError(
+                f"cue trigger channel must be one of {CUE_TRIGGER_CHANNELS}, "
+                f"got {cue_trigger_channel!r}")
 
     weights = _resolve_axis_weights(axis)
 
@@ -179,6 +207,12 @@ def build_pns_test_sequence(
         else None
     )
 
+    if cue_delay_s is not None:
+        # Lead-in: trigger for the visual cue + silent delay (no gradient).
+        trigger = pp.make_digital_output_pulse(
+            channel=cue_trigger_channel, duration=CUE_TRIGGER_DURATION_S, system=system)
+        seq.add_block(trigger, pp.make_delay(cue_delay_s))
+
     for i in range(n_repeats):
         # Gradients on different channels within the same add_block()
         # call are played simultaneously, so a multi-axis direction
@@ -194,6 +228,9 @@ def build_pns_test_sequence(
     seq.set_definition("FlatTime_us", tau_us if flat_time_us is None else flat_time_us)
     seq.set_definition("Bipolar", bipolar)
     seq.set_definition("Axis", axis if isinstance(axis, str) else list(axis))
+    if cue_delay_s is not None:
+        seq.set_definition("CueDelay_s", cue_delay_s)
+        seq.set_definition("CueTriggerChannel", cue_trigger_channel)
 
     return seq
 

@@ -269,3 +269,25 @@ def test_switch_to_manual_mid_series(win):
     assert win.controller.current_gradient is not None
     assert _state(win.stim_yes_button) == "normal"
     assert [f.name for f in win.pulseq_dir.iterdir()] == ["pns_pulse.seq"]
+
+
+def test_visual_cue_option(win):
+    from pns_interface.core.seq_validator import parse_seq
+    win.cue_var.set(True)
+    win.cue_delay_var.set(1.2)
+    win._on_cue_toggled()
+    win.start_acquisition()
+    assert win.controller.cue_delay_s == pytest.approx(1.2)
+    assert _state(win.cue_check) == "disabled"            # fixed during an acquisition
+    parsed = parse_seq(win.pulseq_dir / "pns_pulse.seq")
+    assert parsed.n_triggers == 1 and parsed.lead_in_s == pytest.approx(1.2)
+    win.stop_acquisition()
+    assert _state(win.cue_check) == "normal"
+
+    win.cue_delay_var.set(20)                             # out of range: refuses to start
+    win.start_acquisition()
+    assert not win._is_running
+    win.cue_var.set(False)
+    win._on_cue_toggled()
+    win.start_acquisition()
+    assert win.controller.cue_delay_s is None

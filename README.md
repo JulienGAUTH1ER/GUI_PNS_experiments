@@ -21,6 +21,10 @@ thresholds measured at several rise times give the strength-duration curve
 - **Axis-aware hardware limit**: 200 mT/m and 900 T/m/s apply *per physical
   channel*, so the maximum gradient magnitude depends on the axis
   (200 mT/m on X, 282.8 on [1,1,0], 346.4 on [1,1,1]).
+- **Visual cue (anti-startle)**: optionally, each `.seq` starts with an output
+  trigger followed by a programmable delay (default 1 s) before the test
+  waveform. Through the trigger box, PsychoPy turns a white circle green just
+  before the stimulation (`scripts/psychopy_cue.py`).
 - **Live plots**: strength-duration curve with forbidden zones, logistic fit,
   convergence of the threshold estimate, and a spectrum window.
 - **Autosave**: per-subject pulse history (CSV) and acquisition summary.
@@ -67,6 +71,27 @@ python run.py
 4. Optionally tick **Manual gradient** to type the gradient yourself, then
    click **Apply** or press Enter.
 
+### Visual cue with PsychoPy
+
+The scanner plays the sequence, which sends a trigger to the laptop running
+PsychoPy via the trigger box, which then updates the projector display.
+
+1. In the GUI, tick **Visual cue trigger** and set **Delay before pulse (s)**
+   (0.1-10 s, ~1 s recommended). Each `.seq` then starts with a digital output
+   trigger (channel `ext1` by default), followed by that delay without any
+   gradient, then the test waveform.
+2. On the PsychoPy laptop, open `scripts/psychopy_cue.py` in PsychoPy
+   (Coder view) and set `TRIGGER_KEY` (key sent by the trigger box) and
+   `SCREEN` (projector). Run it before the session: a white circle is shown.
+   It turns green when a trigger arrives, i.e. *delay* seconds before the
+   stimulation. Trigger times are logged in `~/pns_cue_logs/`.
+3. Without a scanner, press the trigger key to test the display.
+
+The second safeguard accepts only this lead-in: output triggers, in blocks
+without gradient, before the waveform. Its spectrum is normalised by the
+duration of the gradient train only, so the silent delay cannot dilute the
+measured amplitudes.
+
 By default, the `Pulseq_files/` and `Saved_files/` folders are created next to
 the repository. They hold subject data and are never committed.
 
@@ -110,6 +135,7 @@ src/pns_interface/
         spectrum_window.py  spectrum vs forbidden bands window
 tests/                      pytest suite
 scripts/plot_sequence.py    plot a .seq file with pypulseq
+scripts/psychopy_cue.py     visual cue for the subject (run in PsychoPy)
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for the history of changes.

@@ -14,6 +14,7 @@ from ..core.acquisition import AcquisitionController, ManualGradientError
 from ..core.auto_risetime import (
     AutoRiseTimePlanner, DEFAULT_MAX_RISE_TIMES, fit_line, format_line_equation)
 from ..core.seq_validator import UnsafeSequenceError
+from ..core.pulseq_export import DEFAULT_CUE_DELAY_S, MIN_CUE_DELAY_S, MAX_CUE_DELAY_S
 from ..core.model import sigmoid_curve, PNSModel
 from ..core.summary import save_summary
 from ..core.history import PulseHistory
@@ -275,6 +276,27 @@ class MainWindow(tk.Tk):
             command=self._on_manual_toggled,
         )
         self.manual_check.pack(side="left")
+        row += 1
+
+        # Visual cue (PsychoPy): output trigger at the start of each .seq,
+        # then a programmable delay before the test waveform.
+        cue_frame = ttk.Frame(section)
+        cue_frame.grid(row=row, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        self.cue_var = tk.BooleanVar(value=bool(self.settings.get("cue_enabled", False)))
+        self.cue_check = ttk.Checkbutton(
+            cue_frame, text="Visual cue trigger", variable=self.cue_var,
+            command=self._on_cue_toggled,
+        )
+        self.cue_check.pack(side="left", padx=(0, 12))
+        ttk.Label(cue_frame, text="Delay before pulse (s)").pack(side="left", padx=(0, 2))
+        self.cue_delay_var = tk.DoubleVar(
+            value=float(self.settings.get("cue_delay_s", DEFAULT_CUE_DELAY_S)))
+        self.cue_delay_spinbox = ttk.Spinbox(
+            cue_frame, from_=MIN_CUE_DELAY_S, to=MAX_CUE_DELAY_S, increment=0.1,
+            textvariable=self.cue_delay_var, width=5, format="%.1f",
+        )
+        self.cue_delay_spinbox.pack(side="left")
+        self.cue_delay_var.trace_add("write", lambda *_: self._save_settings())
 
     def _build_folder_settings(self, parent):
         section = ttk.Frame(parent)
@@ -637,6 +659,12 @@ class MainWindow(tk.Tk):
             )
             return False
 
+        try:
+            cue_delay_s = self._cue_delay_s()
+        except ValueError as error:
+            self._log(f"Cannot start: {error}", level="error")
+            return False
+
         gradient_axis = [float(self.gx_var.get()), float(self.gy_var.get()), float(self.gz_var.get())]
         self.controller.start(
             max_pulses=self.max_pulses_var.get(),
@@ -645,10 +673,12 @@ class MainWindow(tk.Tk):
             gradient_axis=gradient_axis,
             pulseq_folder=self._pulseq_folder(),
             block_harmonics=self.block_harmonics_var.get(),
+            cue_delay_s=cue_delay_s,
         )
         self._log(
             f"Acquisition started -- subject {self.subject_id_var.get() or 'N/A'}, "
             f"tau {self.tau_var.get()} us, axis {gradient_axis}"
+            + (f", visual cue {cue_delay_s:g} s before each pulse" if cue_delay_s else "")
         )
 
         self.threshold_plot.clear_data()
@@ -797,6 +827,33 @@ class MainWindow(tk.Tk):
 
         self.stim_yes_button.configure(state="normal")
         self.stim_no_button.configure(state="normal")
+
+    # ------------------------------------------------------------------
+    # Visual cue
+    # ------------------------------------------------------------------
+
+    def _on_cue_toggled(self):
+        self._save_settings()
+        self._update_auto_controls()
+        if self.cue_var.get():
+            self._log("Visual cue: ON -- each .seq starts with an output trigger "
+                      "(PsychoPy cue), then the delay, then the test waveform.")
+        else:
+            self._log("Visual cue: OFF -- no trigger in the sequence.")
+
+    def _cue_delay_s(self):
+        """Delay (s) between the cue trigger and the waveform, or None if the
+        visual cue is off. Raises ValueError if the value is out of range."""
+        if not self.cue_var.get():
+            return None
+        try:
+            delay = float(self.cue_delay_var.get())
+        except (tk.TclError, ValueError):
+            raise ValueError("invalid visual cue delay") from None
+        if not MIN_CUE_DELAY_S <= delay <= MAX_CUE_DELAY_S:
+            raise ValueError(
+                f"visual cue delay must be between {MIN_CUE_DELAY_S:g} and {MAX_CUE_DELAY_S:g} s")
+        return delay
 
     # ------------------------------------------------------------------
     # Manual gradient
@@ -1030,6 +1087,10 @@ class MainWindow(tk.Tk):
             state="disabled" if busy or self.auto_var.get() else "normal")
         self.abort_auto_button.configure(
             state="normal" if self._auto_planner is not None else "disabled")
+        # The cue setting is fixed for a whole acquisition.
+        self.cue_check.configure(state="disabled" if busy else "normal")
+        self.cue_delay_spinbox.configure(
+            state="disabled" if busy or not self.cue_var.get() else "normal")
         self._update_manual_controls()
 
     def _start_auto_session(self):
@@ -1436,6 +1497,12 @@ class MainWindow(tk.Tk):
         self.settings.set("gy", self.gy_var.get())
         self.settings.set("gz", self.gz_var.get())
         self.settings.set("pulseq_folder", self.pulseq_folder_var.get())
+        if hasattr(self, "cue_var"):
+            self.settings.set("cue_enabled", bool(self.cue_var.get()))
+            try:
+                self.settings.set("cue_delay_s", float(self.cue_delay_var.get()))
+            except (tk.TclError, ValueError):
+                pass   # temporarily invalid while typing
         self.settings.set("save_folder", self.save_folder_var.get())
 
     def _on_axis_changed(self):

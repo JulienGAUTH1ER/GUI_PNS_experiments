@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+- Visual cue (anti-startle). Optionally, each `.seq` starts with a digital
+  output trigger (`ext1`) and a programmable delay (default 1 s, 0.1-10 s)
+  before the test waveform. GUI option "Visual cue trigger" with "Delay before
+  pulse (s)". New PsychoPy script `scripts/psychopy_cue.py`: a white circle
+  turns green on each trigger.
+- `seq_validator` accepts this lead-in only: output triggers, in gradient-free
+  blocks, before the waveform. Any other extension, input triggers, RF and ADC
+  are rejected. The spectrum is now normalised by the duration of the gradient
+  train, so a silent lead-in or tail cannot dilute the amplitudes.
+
 ### Changed
 - After the first felt stimulation, the exploration makes a single 10 mT/m
   step (instead of two). The safety ceiling for model-proposed gradients is now

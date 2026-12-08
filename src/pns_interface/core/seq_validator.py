@@ -11,8 +11,11 @@ bands (FORBIDDEN_BANDS) so that there is a single place to edit it.
 A file is accepted only if ALL of these hold:
 
   1. It can be parsed and contains only what this checker understands
-     (trapezoid gradients, no extensions).  Anything else is rejected
-     (fail closed): a file that cannot be checked is not a safe file.
+     (trapezoid gradients; no RF, no ADC; the only extension allowed is a
+     digital OUTPUT trigger, in a block without any gradient placed before
+     the test waveform -- the visual-cue lead-in).  Anything else is
+     rejected (fail closed): a file that cannot be checked is not a safe
+     file.
   2. Fundamental test: the fundamental frequency of the waveform
      (1 / repetition period) is not inside any forbidden band.
   3. Amplitude test: on every channel, the amplitude of the spectral
@@ -22,7 +25,9 @@ A file is accepted only if ALL of these hold:
 
 Spectral amplitude: for a train of N whole periods, the amplitude of the
 line at f is  A(f) = 2 |X(f)| / T,  X = Fourier transform of g(t) and T =
-duration of the train.  For a pure harmonic of amplitude b this returns
+duration of the train (from the start of the first gradient block to the
+end of the last one: a silent lead-in before the waveform is NOT counted,
+otherwise it would dilute -- underestimate -- the amplitudes).  For a pure harmonic of amplitude b this returns
 exactly b, i.e. the same quantity the limits of the table refer to.  X(f)
 is computed exactly (no sampling) from the trapezoid corners.
 
@@ -67,8 +72,14 @@ class UnsafeSequenceError(Exception):
 class ParsedSeq:
     # channel index -> list of (t_start_s, amplitude_mT_per_m, rise_s, flat_s, fall_s)
     trapezoids: dict
+    # duration of the gradient train (first gradient block start -> last
+    # gradient block end); used to normalise the spectrum
     total_duration_s: float
     block_durations_s: list
+    # silent time before the first gradient block (visual-cue lead-in)
+    lead_in_s: float = 0.0
+    # number of digital output triggers found in the lead-in
+    n_triggers: int = 0
 
 
 def _read_sections(text):
@@ -149,6 +160,61 @@ def parse_seq(path):
             except ValueError:
                 pass
 
+    # --- extensions: only digital output triggers are understood ----------
+    ext_types, ext_lists, trigger_specs = {}, {}, {}
+    current_ext = None
+    for line in sections.get("EXTENSIONS", []):
+        parts = line.split()
+        if parts[0].lower() == "extension":
+            if len(parts) != 3:
+                raise SeqParseError(f"bad [EXTENSIONS] line: '{line}'")
+            name = parts[1].upper()
+            if name != "TRIGGERS":
+                raise SeqParseError(f"extension {name} is not supported")
+            try:
+                ext_types[name] = int(parts[2])
+            except ValueError as error:
+                raise SeqParseError(f"bad [EXTENSIONS] line: '{line}'") from error
+            current_ext = name
+            continue
+        try:
+            values = [int(float(p)) for p in parts]
+        except ValueError as error:
+            raise SeqParseError(f"bad [EXTENSIONS] line: '{line}'") from error
+        if current_ext is None:
+            if len(values) != 4:
+                raise SeqParseError(f"bad extension list line: '{line}'")
+            ext_lists[values[0]] = tuple(values[1:])          # (type, ref, next)
+        else:
+            if len(values) != 5:
+                raise SeqParseError(f"bad trigger line: '{line}'")
+            trigger_specs[values[0]] = tuple(values[1:])      # (type, channel, delay_us, duration_us)
+
+    def _check_triggers(block_num, ext_id, block_dur_s):
+        """Follow the extension list of a block: only output triggers that
+        fit in the block are accepted. Returns the number of triggers."""
+        count, seen = 0, set()
+        while ext_id != 0:
+            if ext_id in seen:
+                raise SeqParseError(f"block {block_num}: circular extension list")
+            seen.add(ext_id)
+            if ext_id not in ext_lists:
+                raise SeqParseError(f"block {block_num} refers to unknown extension {ext_id}")
+            ext_type, ref, nxt = ext_lists[ext_id]
+            if ext_type != ext_types.get("TRIGGERS"):
+                raise SeqParseError(f"block {block_num} uses an unsupported extension")
+            if ref not in trigger_specs:
+                raise SeqParseError(f"block {block_num} refers to unknown trigger {ref}")
+            trig_type, _channel, delay_us, duration_us = trigger_specs[ref]
+            if trig_type != 1:
+                raise SeqParseError(
+                    f"block {block_num}: only digital OUTPUT triggers are supported")
+            if delay_us < 0 or duration_us <= 0 or (delay_us + duration_us) * 1e-6 > block_dur_s + 1e-9:
+                raise SeqParseError(f"block {block_num}: trigger does not fit in the block")
+            count += 1
+            ext_id = nxt
+        return count
+
     # --- blocks ----------------------------------------------------------
     block_lines = sections.get("BLOCKS", [])
     if not block_lines:
@@ -156,18 +222,34 @@ def parse_seq(path):
 
     per_channel = {0: [], 1: [], 2: []}
     block_durations, t_ticks = [], 0
+    first_grad_tick, last_grad_end_tick, n_triggers = None, None, 0
     for line in block_lines:
         parts = line.split()
         if len(parts) != 8:
             raise SeqParseError(f"bad [BLOCKS] line: '{line}'")
         try:
-            _num, dur, _rf, gx, gy, gz, _adc, ext = (int(p) for p in parts)
+            _num, dur, rf, gx, gy, gz, adc, ext = (int(p) for p in parts)
         except ValueError as error:
             raise SeqParseError(f"bad [BLOCKS] line: '{line}'") from error
         if dur <= 0:
             raise SeqParseError(f"block {parts[0]} has a non-positive duration")
+        if rf != 0 or adc != 0:
+            raise SeqParseError(f"block {parts[0]} contains RF or ADC events (not supported)")
+        has_gradient = any((gx, gy, gz))
         if ext != 0:
-            raise SeqParseError(f"block {parts[0]} uses an extension (not supported)")
+            # Only the visual-cue lead-in may carry an extension: output
+            # triggers, no gradient, before the test waveform.
+            if has_gradient:
+                raise SeqParseError(
+                    f"block {parts[0]}: extension in a gradient block (not supported)")
+            if first_grad_tick is not None:
+                raise SeqParseError(
+                    f"block {parts[0]}: trigger after the start of the waveform (not supported)")
+            n_triggers += _check_triggers(parts[0], ext, dur * raster)
+        if has_gradient:
+            if first_grad_tick is None:
+                first_grad_tick = t_ticks
+            last_grad_end_tick = t_ticks + dur
 
         t0 = t_ticks * raster
         for channel, ident in enumerate((gx, gy, gz)):
@@ -189,7 +271,11 @@ def parse_seq(path):
     if not any(per_channel.values()):
         raise SeqParseError("no gradient waveform found in the file")
 
-    return ParsedSeq(per_channel, t_ticks * raster, block_durations)
+    # Spectrum normalisation: duration of the gradient train only (a silent
+    # lead-in or tail must not dilute the measured amplitudes).
+    train_duration = (last_grad_end_tick - first_grad_tick) * raster
+    return ParsedSeq(per_channel, train_duration, block_durations,
+                     lead_in_s=first_grad_tick * raster, n_triggers=n_triggers)
 
 
 # ----------------------------------------------------------------------

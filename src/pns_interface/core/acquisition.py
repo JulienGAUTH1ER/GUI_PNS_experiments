@@ -19,8 +19,11 @@ class ManualGradientError(ValueError):
 class AcquisitionController:
 
     def __init__(self, max_pulses=40, precision_percent=2.0, tau_us=400, gradient_axis=[0, 0, 0], pulseq_folder=None,
-                 block_harmonics=True):
+                 block_harmonics=True, cue_delay_s=None):
         self.model = PNSModel()
+        # Visual cue: None = off; otherwise each .seq starts with an output
+        # trigger (PsychoPy cue) followed by cue_delay_s s without gradient.
+        self.cue_delay_s = cue_delay_s
 
         self.max_pulses = max_pulses
         self.precision_percent = precision_percent
@@ -74,8 +77,10 @@ class AcquisitionController:
 
         self.current_gradient = None
 
+    _KEEP = object()
+
     def start(self, max_pulses, precision_percent, tau_us=None, gradient_axis=None, pulseq_folder=None,
-              block_harmonics=None):
+              block_harmonics=None, cue_delay_s=_KEEP):
         self.max_pulses = max_pulses
         self.precision_percent = precision_percent
         if tau_us is not None:
@@ -85,6 +90,8 @@ class AcquisitionController:
         self.pulseq_folder = pulseq_folder
         if block_harmonics is not None:
             self.block_harmonics = block_harmonics
+        if cue_delay_s is not self._KEEP:
+            self.cue_delay_s = cue_delay_s
         self._reset_state()
 
     def max_gradient(self):
@@ -218,6 +225,7 @@ class AcquisitionController:
                     tau_us=self.tau_us,
                     axis=self.gradient_axis,
                     validator=self._check_sequence,
+                    cue_delay_s=self.cue_delay_s,
                 )
             except PulseqExportError as error:
                 self.last_pulseq_error = str(error)
