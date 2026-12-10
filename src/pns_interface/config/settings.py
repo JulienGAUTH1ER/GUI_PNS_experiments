@@ -3,33 +3,11 @@
 import json
 from pathlib import Path
 
-PULSEQ_DIR_NAME = "Pulseq_files"
-SAVE_DIR_NAME = "Saved_files"
-
-
-def _find_project_dir(name):
-    """Locate the project's bundled folder called `name`.
-
-    Walks up from this file looking for an existing directory with that
-    name (the folders sit next to the inner project folder). If none is
-    found, falls back to <project root>/<name>, which gets created on
-    demand.
-    """
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        candidate = parent / name
-        if candidate.is_dir():
-            return candidate
-    folder = here.parents[4] / name if len(here.parents) > 4 else here.parents[3] / name
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    return folder
-
-
-DEFAULT_PULSEQ_FOLDER = str(_find_project_dir(PULSEQ_DIR_NAME))
-DEFAULT_SAVE_FOLDER = str(_find_project_dir(SAVE_DIR_NAME))
+# Default folders on the scanner host. The Pulseq folder is the one the
+# Siemens console reads the sequence from; both are created on demand
+# when the first file is written.
+DEFAULT_PULSEQ_FOLDER = "C:/Program Files/Siemens/Numaris/Mars/MriCustomer/CustomerSeq/pulseq"
+DEFAULT_SAVE_FOLDER = "C:/Temp/bastien/"
 
 DEFAULT_SETTINGS = {
     "tau": 400,
@@ -56,9 +34,8 @@ class AppSettings:
                     self._data.update(json.load(f))
             except (json.JSONDecodeError, OSError):
                 pass
-        # The Pulseq / save folders always default to the ones bundled in
-        # the project: whatever an older settings file may contain for
-        # them is ignored. (Browse still lets the user change them for
+        # The Pulseq / save folders always start at the defaults above:
+        # whatever an older settings file may contain for them is ignored. (Browse still lets the user change them for
         # the current session.)
         self._data["pulseq_folder"] = DEFAULT_PULSEQ_FOLDER
         self._data["save_folder"] = DEFAULT_SAVE_FOLDER

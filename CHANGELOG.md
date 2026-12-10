@@ -14,6 +14,10 @@
   train, so a silent lead-in or tail cannot dilute the amplitudes.
 
 ### Changed
+- Default folders: Pulseq folder
+  `C:/Program Files/Siemens/Numaris/Mars/MriCustomer/CustomerSeq/pulseq`, save
+  folder `C:/Temp/bastien/` (were `Pulseq_files/` and `Saved_files/` next to the
+  repository).
 - PsychoPy cue: a fixation cross is shown at rest; an empty white ring
   appears around it on each trigger (replaces the circle turning green).
   The trigger key is "=" (Martinos trigger interface), read system-wide so

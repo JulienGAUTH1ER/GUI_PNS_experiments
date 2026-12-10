@@ -96,8 +96,11 @@ without gradient, before the waveform. Its spectrum is normalised by the
 duration of the gradient train only, so the silent delay cannot dilute the
 measured amplitudes.
 
-By default, the `Pulseq_files/` and `Saved_files/` folders are created next to
-the repository. They hold subject data and are never committed.
+By default, the Pulseq folder is
+`C:/Program Files/Siemens/Numaris/Mars/MriCustomer/CustomerSeq/pulseq` and the
+save folder is `C:/Temp/bastien/` (both created when the first file is written;
+Browse changes them for the session). They hold subject data and are never
+committed.
 
 Check existing `.seq` files from the command line:
 
