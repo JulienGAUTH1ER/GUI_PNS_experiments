@@ -30,7 +30,9 @@ thresholds measured at several rise times give the strength-duration curve
   fixation cross just before the stimulation (`scripts/psychopy_cue.py`).
 - **Live plots**: strength-duration curve with forbidden zones, logistic fit,
   convergence of the threshold estimate, and a spectrum window.
-- **Autosave**: per-subject pulse history (CSV) and acquisition summary.
+- **Autosave**: pulse history (`pns_history.csv`, with the shift in mm) and
+  acquisition summary. The strength-duration curve shows the current subject,
+  axis and shift only.
 
 ## Safety
 
@@ -63,8 +65,9 @@ pip install -r requirements.txt
 python run.py
 ```
 
-1. Set the rise time (tau), gradient axis, maximum number of pulses, precision
-   and subject ID.
+1. Set the rise time (tau), gradient axis, maximum number of pulses, precision,
+   subject ID and **Shift** (mm, e.g. a shift along z; it only labels the
+   files: `subject_<ID>_risetime_<tau>_axis_<[x, y, z]>_shift_<shift>mm_<date>_<time>.txt`).
 2. Choose the **Pulseq folder** (where the scanner reads `pns_pulse.seq`) and the
    **Save folder** (history and summaries).
 3. Click **Start**. With **Manual gradient** ticked (default), the pulse is

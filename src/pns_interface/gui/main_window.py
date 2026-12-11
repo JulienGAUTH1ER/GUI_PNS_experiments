@@ -16,7 +16,7 @@ from ..core.auto_risetime import (
 from ..core.seq_validator import UnsafeSequenceError
 from ..core.pulseq_export import DEFAULT_CUE_DELAY_S, MIN_CUE_DELAY_S, MAX_CUE_DELAY_S
 from ..core.model import sigmoid_curve, PNSModel
-from ..core.summary import save_summary
+from ..core.summary import format_shift_mm, save_summary
 from ..core.history import PulseHistory
 from .plots import CanvasPlot
 from .spectrum_window import SpectrumWindow
@@ -76,6 +76,7 @@ class MainWindow(tk.Tk):
         self.settings = AppSettings()
         self.controller = AcquisitionController()
         self._autosave_path = None
+        self._acquisition_shift_mm = 0.0
         self._spectrum_window = None
 
         # Tracks whether an acquisition is currently running, so tau
@@ -246,7 +247,7 @@ class MainWindow(tk.Tk):
 
         ttk.Label(section, text="Gradient axis").grid(row=row, column=0, sticky="w", pady=(2, 0))
         axis_frame = ttk.Frame(section)
-        axis_frame.grid(row=row, column=1, columnspan=3, sticky="w", pady=(2, 0))
+        axis_frame.grid(row=row, column=1, sticky="w", pady=(2, 0))
         self.gx_var = tk.StringVar(value=str(self.settings.get("gx", 0)))
         self.gy_var = tk.StringVar(value=str(self.settings.get("gy", 0)))
         self.gz_var = tk.StringVar(value=str(self.settings.get("gz", 0)))
@@ -254,6 +255,17 @@ class MainWindow(tk.Tk):
             ttk.Label(axis_frame, text=label).pack(side="left", padx=(0, 2))
             ttk.Entry(axis_frame, textvariable=var, width=5).pack(side="left", padx=(0, 8))
             var.trace_add("write", lambda *_: self._on_axis_changed())
+
+        # Position shift of the subject (e.g. table moved along z), in mm.
+        # Only labels the files: it does not change the sequence.
+        ttk.Label(section, text="Shift :").grid(row=row, column=2, sticky="w", pady=(2, 0))
+        shift_frame = ttk.Frame(section)
+        shift_frame.grid(row=row, column=3, sticky="w", padx=(2, 0), pady=(2, 0))
+        self.shift_var = tk.StringVar(value=str(self.settings.get("shift_mm", "0")))
+        self.shift_entry = ttk.Entry(shift_frame, textvariable=self.shift_var, width=7)
+        self.shift_entry.pack(side="left")
+        ttk.Label(shift_frame, text="mm").pack(side="left", padx=(2, 0))
+        self.shift_var.trace_add("write", lambda *_: self._on_shift_changed())
         row += 1
 
         auto_frame = ttk.Frame(section)
@@ -661,6 +673,12 @@ class MainWindow(tk.Tk):
             self._log(f"Cannot start: {error}", level="error")
             return False
 
+        try:
+            self._acquisition_shift_mm = self._shift_mm()
+        except ValueError as error:
+            self._log(f"Cannot start: {error}", level="error")
+            return False
+
         gradient_axis = [float(self.gx_var.get()), float(self.gy_var.get()), float(self.gz_var.get())]
         self.controller.start(
             max_pulses=self.max_pulses_var.get(),
@@ -673,7 +691,8 @@ class MainWindow(tk.Tk):
         )
         self._log(
             f"Acquisition started -- subject {self.subject_id_var.get() or 'N/A'}, "
-            f"tau {self.tau_var.get()} us, axis {gradient_axis}"
+            f"tau {self.tau_var.get()} us, axis {gradient_axis}, "
+            f"shift {format_shift_mm(self._acquisition_shift_mm)} mm"
             + (f", visual cue {cue_delay_s:g} s before each pulse" if cue_delay_s else "")
         )
 
@@ -692,6 +711,30 @@ class MainWindow(tk.Tk):
 
         self._propose_next_pulse()
         return True
+
+    def _shift_mm(self):
+        """Shift typed by the user, in mm (empty = 0). Raises ValueError."""
+        text = self.shift_var.get().strip().lower().removesuffix("mm").strip().replace(",", ".")
+        if not text:
+            return 0.0
+        try:
+            value = float(text)
+        except ValueError:
+            raise ValueError(f"shift '{self.shift_var.get()}' is not a number (mm)") from None
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError(f"shift '{self.shift_var.get()}' is not a finite number (mm)")
+        return value
+
+    def _plot_shift_mm(self):
+        """Shift shown in the strength-duration plot: the one of the running
+        acquisition, otherwise the typed one (the last acquisition's while
+        the field holds something that is not a number)."""
+        if self._is_running or self._auto_planner is not None:
+            return self._acquisition_shift_mm
+        try:
+            return self._shift_mm()
+        except ValueError:
+            return self._acquisition_shift_mm
 
     def _subject_folder(self):
         base = self.save_folder_var.get() or str(Path.home())
@@ -716,7 +759,9 @@ class MainWindow(tk.Tk):
         tau_us = self.tau_var.get()
         axis = [float(self.gx_var.get()), float(self.gy_var.get()), float(self.gz_var.get())]
 
-        self._autosave_path = Path(folder) / f"subject_{subject}_risetime_{tau_us}_axis_{axis}_{timestamp}.txt"
+        shift = format_shift_mm(self._acquisition_shift_mm)
+        self._autosave_path = (Path(folder) / f"subject_{subject}_risetime_{tau_us}_axis_{axis}"
+                               f"_shift_{shift}mm_{timestamp}.txt")
         self._log(f"Auto-saving to: {self._autosave_path}")
 
     def _autosave_summary(self):
@@ -731,6 +776,7 @@ class MainWindow(tk.Tk):
                 max_pulses=self.max_pulses_var.get(),
                 precision_percent=self.precision_var.get(),
                 controller=self.controller,
+                shift_mm=self._acquisition_shift_mm,
                 history_records=None, #Use 'self._load_history()' if you want the complete recap on each file
             )
         except OSError as error:
@@ -1044,6 +1090,7 @@ class MainWindow(tk.Tk):
                 gradient_axis=[float(self.gx_var.get()), float(self.gy_var.get()), float(self.gz_var.get())],
                 gradient=gradient,
                 stimulated=stimulated,
+                shift_mm=self._acquisition_shift_mm,
             )
         except OSError as error:
             self._log(f"History write failed: {error}", level="error")
@@ -1054,7 +1101,7 @@ class MainWindow(tk.Tk):
             # history.append() stores an empty subject ID as "N/A": look it
             # up under the same name, otherwise the plot stays empty.
             return PulseHistory(self._history_path()).load_for_subject_and_axis(
-                self.subject_id_var.get() or "N/A", gradient_axis
+                self.subject_id_var.get() or "N/A", gradient_axis, shift_mm=self._plot_shift_mm()
             )
         except (OSError, tk.TclError):
             return []
@@ -1112,6 +1159,8 @@ class MainWindow(tk.Tk):
             state="disabled" if busy or self.auto_var.get() else "normal")
         self.abort_auto_button.configure(
             state="normal" if self._auto_planner is not None else "disabled")
+        # The shift names the summary file: fixed for a whole acquisition.
+        self.shift_entry.configure(state="disabled" if busy else "normal")
         # The cue setting is fixed for a whole acquisition.
         self.cue_check.configure(state="disabled" if busy else "normal")
         self.cue_delay_spinbox.configure(
@@ -1417,6 +1466,7 @@ class MainWindow(tk.Tk):
 
     def _refresh_strength_duration_plot(self):
         history = self._load_history()
+        sd_title = f"Strength-duration curve (shift {format_shift_mm(self._plot_shift_mm())} mm)"
 
         stim_points = [(r["tau_us"], r["gradient_mT_m"]) for r in history if r["stimulated"]]
         no_stim_points = [(r["tau_us"], r["gradient_mT_m"]) for r in history if not r["stimulated"]]
@@ -1473,11 +1523,11 @@ class MainWindow(tk.Tk):
                     "kind": "line", "color": "#1565c0",
                 })
             self.sd_frame.configure(
-                text=f"Strength-duration curve \u2014 {format_line_equation(a, b)} "
+                text=f"{sd_title} \u2014 {format_line_equation(a, b)} "
                      f"(G in mT/m, \u03c4 in \u00b5s; n={len(thresholds)} rise times)"
                      + (" \u26a0 negative slope" if a <= 0 or b <= 0 else ""))
         else:
-            self.sd_frame.configure(text="Strength-duration curve")
+            self.sd_frame.configure(text=sd_title)
         if thresholds:
             series.append({"points": thresholds, "kind": "points", "color": "#1565c0"})
 
@@ -1517,6 +1567,8 @@ class MainWindow(tk.Tk):
             # Spinbox can hold a temporarily invalid value while typing
             pass
         self.settings.set("subject_id", self.subject_id_var.get())
+        if hasattr(self, "shift_var"):
+            self.settings.set("shift_mm", self.shift_var.get())
         self.settings.set("gx", self.gx_var.get())
         self.settings.set("gy", self.gy_var.get())
         self.settings.set("gz", self.gz_var.get())
@@ -1527,6 +1579,12 @@ class MainWindow(tk.Tk):
             except (tk.TclError, ValueError):
                 pass   # temporarily invalid while typing
         self.settings.set("save_folder", self.save_folder_var.get())
+
+    def _on_shift_changed(self):
+        """The strength-duration plot shows the typed shift only."""
+        self._save_settings()
+        if hasattr(self, "strength_duration_plot"):
+            self._refresh_strength_duration_plot()
 
     def _on_axis_changed(self):
         """Called whenever Gx/Gy/Gz is edited. The strength-duration plot

@@ -334,3 +334,54 @@ def test_visual_cue_option(win):
     win._on_cue_toggled()
     win.start_acquisition()
     assert win.controller.cue_delay_s is None
+
+
+# ----------------------------------------------------------------------
+# Shift (mm): names the summary file, fixed during an acquisition
+# ----------------------------------------------------------------------
+
+def test_shift_in_summary_file_name(win):
+    import re
+    win.subject_id_var.set("pnsb3_004")
+    win.tau_var.set(370)
+    win.shift_var.set("20")
+    _model_mode(win)
+    win.start_acquisition()
+    assert _state(win.shift_entry) == "disabled"          # fixed during an acquisition
+    assert re.fullmatch(
+        r"subject_pnsb3_004_risetime_370\.0_axis_\[1\.0, 0\.0, 0\.0\]_shift_20mm_\d{8}_\d{6}\.txt",
+        win._autosave_path.name)
+    win._autosave_summary()
+    assert "Shift: 20 mm" in win._autosave_path.read_text(encoding="utf-8")
+    win.stop_acquisition()
+    assert _state(win.shift_entry) == "normal"
+
+
+def test_shift_values(win):
+    for typed, expected in (("", 0.0), ("0", 0.0), ("-12.5", -12.5), ("15mm", 15.0), ("7,5", 7.5)):
+        win.shift_var.set(typed)
+        assert win._shift_mm() == expected
+
+
+def test_invalid_shift_refuses_to_start(win):
+    win.shift_var.set("abc")
+    _model_mode(win)
+    win.start_acquisition()
+    assert win.controller.current_gradient is None
+    assert not (win.pulseq_dir / "pns_pulse.seq").exists()
+
+
+def test_strength_duration_plot_follows_shift(win):
+    _model_mode(win)
+    win.subject_id_var.set("S1")
+    win.shift_var.set("20")
+    win.start_acquisition()
+    win._record_response(True)
+    win.stop_acquisition()
+    assert [r["shift_mm"] for r in win._load_history()] == [20.0]
+    assert "shift 20 mm" in str(win.sd_frame.cget("text"))
+    win.shift_var.set("0")                                # other position: no data
+    assert win._load_history() == []
+    assert "shift 0 mm" in str(win.sd_frame.cget("text"))
+    win.shift_var.set("abc")                              # invalid: last acquisition's shift
+    assert win._plot_shift_mm() == 20.0

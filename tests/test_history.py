@@ -98,3 +98,32 @@ def test_legacy_file_without_axis_is_migrated(tmp_path):
     assert records[0]["gradient_axis"] is None
     # unknown axis -> excluded from axis-specific queries
     assert history.load_for_subject_and_axis("Sub01", X) == []
+
+
+def test_shift_is_recorded_and_filtered(tmp_path):
+    history = PulseHistory(tmp_path / "history.csv")
+    history.append("Sub01", 400, X, 40.0, True)                  # default: no shift
+    history.append("Sub01", 400, X, 50.0, True, shift_mm=20)
+    history.append("Sub01", 400, X, 55.0, False, shift_mm=20.0)
+    assert [r["shift_mm"] for r in history.load_all()] == [0.0, 20.0, 20.0]
+    assert [r["gradient_mT_m"] for r in history.load_for_subject_and_axis("Sub01", X, shift_mm=20)] \
+        == [50.0, 55.0]
+    assert [r["gradient_mT_m"] for r in history.load_for_subject_and_axis("Sub01", X, shift_mm=0)] \
+        == [40.0]
+    assert len(history.load_for_subject_and_axis("Sub01", X)) == 3   # no shift filter
+
+
+def test_file_without_shift_is_migrated(tmp_path):
+    path = tmp_path / "history.csv"
+    path.write_text(
+        "timestamp,subject_id,tau_us,gradient_axis,gradient_mT_m,stimulated\n"
+        '2026-01-01T10:00:00,Sub01,400,"[1.0, 0.0, 0.0]",42.0,True\n'
+        "2026-01-01T10:01:00,Sub01,400,42.0,False\n",                  # 5-column row
+        encoding="utf-8",
+    )
+    history = PulseHistory(path)
+    assert path.read_text(encoding="utf-8").splitlines()[0].split(",") == FIELDNAMES
+    records = history.load_all()
+    assert [r["shift_mm"] for r in records] == [0.0, 0.0]
+    assert [r["gradient_mT_m"] for r in history.load_for_subject_and_axis("Sub01", X, shift_mm=0)] \
+        == [42.0]

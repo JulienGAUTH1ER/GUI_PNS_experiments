@@ -124,3 +124,11 @@ def test_history_section_handles_empty_history():
     )
 
     assert "No historical data recorded yet" in text
+
+def test_summary_shows_shift_when_given():
+    controller = _make_controller_with_some_pulses()
+    kwargs = dict(subject_id="S", tau_us=400, gradient_axis=AXIS, max_pulses=8,
+                  precision_percent=2.0, controller=controller)
+    assert "Shift: 20 mm" in build_summary_text(shift_mm=20.0, **kwargs)
+    assert "Shift: -2.5 mm" in build_summary_text(shift_mm=-2.5, **kwargs)
+    assert "Shift:" not in build_summary_text(**kwargs)

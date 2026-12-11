@@ -4,6 +4,11 @@ from datetime import datetime
 from pathlib import Path
 
 
+def format_shift_mm(shift_mm):
+    """Shift as written in file names and summaries: 20.0 -> '20', 2.5 -> '2.5'."""
+    return f"{float(shift_mm):g}"
+
+
 def _format_std(std):
     return f"{std:.2f}" if std is not None else "n/a"
 
@@ -109,13 +114,15 @@ def build_history_section(history_records):
 
 
 def build_summary_text(subject_id, tau_us, gradient_axis, max_pulses, precision_percent, controller,
-                        history_records=None):
+                        history_records=None, shift_mm=None):
     lines = []
     lines.append("=== PNS Experiment Summary ===")
     lines.append(f"Date: {datetime.now():%Y-%m-%d %H:%M:%S}")
     lines.append(f"Subject: {subject_id or 'N/A'}")
     lines.append(f"Gradient axis: {gradient_axis} [X Y Z]")
     lines.append(f"Tau (rise time): {tau_us} us")
+    if shift_mm is not None:
+        lines.append(f"Shift: {format_shift_mm(shift_mm)} mm")
     lines.append(f"Max pulses: {max_pulses}")
     lines.append(f"Target precision: {precision_percent} %")
     lines.append("")
@@ -154,10 +161,10 @@ def build_summary_text(subject_id, tau_us, gradient_axis, max_pulses, precision_
 
 
 def save_summary(path, subject_id, tau_us, gradient_axis, max_pulses, precision_percent, controller,
-                  history_records=None):
+                  history_records=None, shift_mm=None):
     text = build_summary_text(
         subject_id, tau_us, gradient_axis, max_pulses, precision_percent, controller,
-        history_records=history_records,
+        history_records=history_records, shift_mm=shift_mm,
     )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- "Shift :" field (mm, default 0) next to the gradient axis, e.g. for
+  measurements with the subject shifted along z. It is written in the summary
+  file name (`..._axis_[1.0, 0.0, 0.0]_shift_20mm_<date>_<time>.txt`) and in
+  its header, and is fixed during an acquisition. It does not change the
+  sequence.
+- `pns_history.csv` has a new `shift_mm` column. Existing files are migrated
+  when first opened (older rows get `shift_mm = 0`). The strength-duration plot
+  shows only the pulses at the current shift, given in its title.
 - Visual cue (anti-startle). Optionally, each `.seq` starts with a digital
   output trigger (`ext1`) and a programmable delay (default 1 s, 0.1-10 s)
   before the test waveform. GUI option "Visual cue trigger" with "Delay before
