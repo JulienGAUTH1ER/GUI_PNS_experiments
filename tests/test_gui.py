@@ -385,3 +385,55 @@ def test_strength_duration_plot_follows_shift(win):
     assert "shift 0 mm" in str(win.sd_frame.cget("text"))
     win.shift_var.set("abc")                              # invalid: last acquisition's shift
     assert win._plot_shift_mm() == 20.0
+
+
+# ----------------------------------------------------------------------
+# Run settings locked from Start to Stop; export failure; ceiling shown
+# ----------------------------------------------------------------------
+def test_run_settings_locked_during_run(win):
+    _model_mode(win)
+    locked = [win.max_pulses_spinbox, win.precision_spinbox, win.subject_entry, *win.axis_entries,
+              win.pulseq_folder_entry, win.pulseq_browse_button, win.save_folder_entry,
+              win.save_browse_button, win.tau_spinbox, win.shift_entry, win.cue_check,
+              win.harmonic_toggle_button]
+    assert all(_state(w) == "normal" for w in locked)
+    win.start_acquisition()
+    assert all(_state(w) == "disabled" for w in locked)
+    assert _state(win.manual_check) == "normal"            # manual gradient stays available
+    win.stop_acquisition()
+    assert all(_state(w) == "normal" for w in locked)
+
+
+def test_export_failure_disables_responses(win, monkeypatch):
+    _model_mode(win)
+    win.start_acquisition()
+    assert _state(win.stim_yes_button) == "normal"
+    stale = win.pulseq_dir / "pns_pulse.seq"
+    assert stale.exists()
+
+    def failing_save(*a, **k):
+        raise mw.PulseqExportError("simulated failure")
+    from pns_interface.core import acquisition as acq_mod
+    monkeypatch.setattr(acq_mod, "save_pns_sequence", failing_save)
+    win._record_response(False)                            # next pulse: export fails
+    assert _state(win.stim_yes_button) == "disabled"
+    assert _state(win.stim_no_button) == "disabled"
+    assert not stale.exists()
+    assert win.controller.current_gradient is None
+    assert not win._is_running
+    assert "EXPORT FAILED" in win.gradient_label_var.get()
+
+
+def test_manual_limit_follows_first_stimulation(win):
+    win.manual_var.set(True)
+    win._on_manual_toggled()
+    win.start_acquisition()
+    win.manual_gradient_var.set("60")
+    win._apply_manual_gradient()
+    win._record_response(True)
+    assert "80.0" in win.manual_limit_var.get()
+    win.manual_gradient_var.set("85")
+    win._apply_manual_gradient()
+    assert "first stimulation" in win.manual_error_var.get()
+    assert _state(win.stim_yes_button) == "disabled"
+    win.stop_acquisition()

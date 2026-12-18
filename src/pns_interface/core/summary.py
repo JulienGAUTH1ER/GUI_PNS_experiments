@@ -127,11 +127,15 @@ def build_summary_text(subject_id, tau_us, gradient_axis, max_pulses, precision_
     lines.append(f"Target precision: {precision_percent} %")
     lines.append("")
     lines.append(f"Pulses completed: {controller.current_pulse}")
-    lines.append(f"Final estimated threshold: {controller.model.threshold:.2f} mT/m")
+    # With only "No" (or only "Yes") responses the fit has no maximum: the
+    # value it returns is the middle of the tested range, not a threshold.
+    undetermined = controller.undetermined_threshold_reason() is not None
+    lines.append(f"Final estimated threshold: {controller.threshold_text()}")
     lines.append(
-        f"Threshold estimate SD (bootstrap): {_format_std(controller.current_threshold_std)} mT/m"
+        f"Threshold estimate SD (bootstrap): "
+        f"{'n/a' if undetermined else _format_std(controller.current_threshold_std)} mT/m"
     )
-    lines.append(f"Final estimated slope: {controller.model.slope:.2f}")
+    lines.append(f"Final estimated slope: {'n/a' if undetermined else f'{controller.model.slope:.2f}'}")
     lines.append(f"Convergence reached: {'Yes' if controller.converged else 'No'}")
     lines.append("")
     lines.append("Pulse-by-pulse detail (this session):")
@@ -149,10 +153,19 @@ def build_summary_text(subject_id, tau_us, gradient_axis, max_pulses, precision_
     )
 
     for i, (gradient, tau, stim, threshold, std) in enumerate(rows, start=1):
+        # running estimate after pulse i: undetermined until both responses were seen
+        known = controller.undetermined_threshold_reason(
+            controller.gradient_values[:i], controller.stimulated[:i]) is None
         lines.append(
             f"{i:>3}  {gradient:>16.1f}  {tau:>10.0f}  "
-            f"{('Yes' if stim else 'No'):>12}  {threshold:>14.2f}  {_format_std(std):>13}"
+            f"{('Yes' if stim else 'No'):>12}  "
+            f"{(f'{threshold:.2f}' if known else 'undetermined'):>14}  "
+            f"{(_format_std(std) if known else 'n/a'):>13}"
         )
+    if undetermined:
+        lines.append("")
+        lines.append("Note: the threshold is UNDETERMINED -- only one kind of response was "
+                     "recorded, so no threshold can be estimated from this acquisition.")
 
     if history_records is not None:
         lines.append(build_history_section(history_records))

@@ -132,3 +132,40 @@ def test_summary_shows_shift_when_given():
     assert "Shift: 20 mm" in build_summary_text(shift_mm=20.0, **kwargs)
     assert "Shift: -2.5 mm" in build_summary_text(shift_mm=-2.5, **kwargs)
     assert "Shift:" not in build_summary_text(**kwargs)
+
+
+def _controller_with(responses, gradients):
+    controller = AcquisitionController()
+    controller.start(max_pulses=10, precision_percent=2, tau_us=400, gradient_axis=AXIS)
+    for g, s in zip(gradients, responses):
+        controller._deliver(g)
+        controller.record_response(s, tau_us=400)
+    return controller
+
+
+def test_all_negative_threshold_is_undetermined():
+    c = _controller_with([False] * 4, [20, 40, 60, 80])
+    text = build_summary_text("S", 400, AXIS, 10, 2.0, c)
+    line = next(l for l in text.splitlines() if l.startswith("Final estimated threshold"))
+    assert "UNDETERMINED" in line and "no stimulation up to 80.0 mT/m" in line
+    assert f"{c.model.threshold:.2f}" not in line                          # midpoint not reported
+    assert "Final estimated slope: n/a" in text
+    assert "Note: the threshold is UNDETERMINED" in text
+    rows = [l for l in text.splitlines() if l.strip()[:1].isdigit() and "No" in l]
+    assert rows and all("undetermined" in l for l in rows)
+    assert c.threshold_text().startswith("UNDETERMINED")
+
+
+def test_all_positive_threshold_is_undetermined():
+    c = _controller_with([True] * 3, [50, 60, 70])
+    assert "stimulation at every pulse" in c.threshold_text()
+
+
+def test_mixed_responses_threshold_is_numeric():
+    c = _controller_with([False, False, True, False, True], [20, 40, 60, 50, 55])
+    text = build_summary_text("S", 400, AXIS, 10, 2.0, c)
+    assert f"Final estimated threshold: {c.model.threshold:.2f} mT/m" in text
+    assert "UNDETERMINED" not in text
+    # running estimates: undetermined before the first stimulation, numeric after
+    rows = [l.split() for l in text.splitlines() if l.strip()[:1].isdigit() and len(l.split()) >= 6]
+    assert rows[0][4] == "undetermined" and rows[2][4] != "undetermined"

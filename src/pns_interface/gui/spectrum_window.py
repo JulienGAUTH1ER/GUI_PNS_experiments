@@ -200,22 +200,18 @@ class SpectrumWindow(tk.Toplevel):
         return (f"  <- edge of {what} ({line_hz:.0f} Hz): the line is ~1.5 % wide "
                 "and reaches into the band margin")
 
-    def _verdict(self, report, report_blocking, f0_hz, rejected):
-        """(text, colour) from the FULL validator's reports."""
+    def _verdict(self, report, f0_hz, rejected):
+        """(text, colour) from the FULL validator's report (always blocking)."""
         if report.errors:
             return "Cannot be verified: " + "; ".join(report.errors), BAD_COLOR
         details = [f"   - {v}{self._describe_origin(v, f0_hz)}"
                    for v in report.violations[:MAX_DETAIL_LINES]]
         if len(report.violations) > MAX_DETAIL_LINES:
             details.append(f"   ... and {len(report.violations) - MAX_DETAIL_LINES} more")
-        if not report_blocking.ok:
+        if not report.ok:
             head = ("REJECTED - pulse not delivered, no .seq file created:" if rejected
                     else "WOULD BE REJECTED (no .seq file would be created):")
             return "\n".join([head] + details), BAD_COLOR
-        if not report.ok:
-            head = ("WARNING - harmonic blocking is OFF, the pulse is still delivered "
-                    "but exceeds a limit:")
-            return "\n".join([head] + details), WARN_COLOR
         return "All spectral lines are within the allowed limits.", OK_GREEN
 
     def _violation_series(self, report, c_idx, conv, y_min):
@@ -247,14 +243,14 @@ class SpectrumWindow(tk.Toplevel):
             f"tau = {tau:g} us    G = {gradient:.1f} mT/m ({label})    "
             f"f0 = {result.f0_hz:.1f} Hz    [{source}]"
             + ("" if enforced else
-               "\nHarmonic blocking is OFF: harmonics are shown (warning only); only the fundamental is enforced."))
+               "\nHarmonic blocking is OFF: rise times are not excluded for their harmonics, "
+               "but every sequence is still fully checked (fundamental + harmonics)."))
 
-        # Verdict = the full validator (same code as the .seq safeguard), not
-        # just the exact multiples of f0 drawn below.
+        # Verdict = the full validator (same code as the .seq safeguard, which
+        # is mandatory in both harmonic-blocking states), not just the exact
+        # multiples of f0 drawn below.
         report = validate_for_display(seq_path, tau, gradient, axis)
-        report_blocking = (report if enforced else
-                           validate_for_display(seq_path, tau, gradient, axis, fundamental_only=True))
-        text, colour = self._verdict(report, report_blocking, result.f0_hz, rejected)
+        text, colour = self._verdict(report, result.f0_hz, rejected)
         self.verdict_var.set(text)
         self.verdict_label.configure(fg=colour)
 

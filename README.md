@@ -40,13 +40,22 @@ Two independent safeguards protect the subject. No pulse can bypass them.
 
 1. **Parameter check** (`core/hardware.py`): rejects rise times whose
    fundamental falls in a forbidden band, and (with *Harmonic blocking* ON)
-   caps every harmonic at the band limit of each channel.
-2. **File check** (`core/seq_validator.py`): re-reads the `.seq` that would
-   actually be played and measures its spectrum. A rejected sequence never
-   creates a file in the Pulseq folder.
+   also rise times whose harmonics would exceed a band limit at the maximum
+   gradient; it then caps the manual gradient at the harmonic ceiling.
+2. **File check** (`core/seq_validator.py`), **mandatory**: re-reads the `.seq`
+   that would actually be played and checks its full spectrum (fundamental and
+   every harmonic) against the band limits, whatever the *Harmonic blocking*
+   state. A rejected sequence never creates a file in the Pulseq folder.
 
 Every gradient (proposed or manual) is also clamped to the hardware limit for
-the current rise time and axis.
+the current rise time and axis. Once a stimulation has been felt, a proposed
+gradient may not exceed the first stimulating gradient of the acquisition by
+more than 10 mT/m, and a manual gradient by more than 20 mT/m.
+
+If the `.seq` file of a new gradient cannot be written (export failure), no
+pulse is ready: the previous file is removed from the Pulseq folder, the
+response buttons are disabled and the acquisition is ended (data recorded so
+far are kept).
 
 ## Installation
 
@@ -76,6 +85,14 @@ python run.py
    the last keystroke). Untick it to let the model choose every gradient.
 4. Play the pulse on the scanner, then answer with **Stimulation felt** /
    **No stimulation**.
+
+From **Start** to **Stop**, the settings of the run are locked (tau, axis, max
+pulses, precision, subject ID, shift, folders, visual cue, harmonic blocking).
+Only **Manual gradient** can be changed during a run.
+
+When only one kind of response was recorded (e.g. no stimulation at all), the
+threshold is **UNDETERMINED**: the summary, status line and threshold plot say
+so instead of reporting the middle of the tested range.
 
 ### Visual cue with PsychoPy
 

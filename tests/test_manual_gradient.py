@@ -132,3 +132,55 @@ def test_harmonic_blocking_off_uses_hardware_limit_only(tmp_path):
     c = _controller(tmp_path, tau=tau, block_harmonics=False)
     assert c.manual_gradient_limit() == pytest.approx(c.max_gradient())
     assert c.check_manual_gradient(min(cap * 1.1, c.max_gradient())) is None
+
+
+# ----------------------------------------------------------------------
+# Ceiling: first stimulation of the acquisition + 20 mT/m
+# ----------------------------------------------------------------------
+def test_manual_ceiling_above_first_stimulation(tmp_path):
+    pytest.importorskip("pypulseq")
+    c = _controller(tmp_path)
+    assert c.stimulation_ceiling() is None
+    assert c.manual_gradient_limit() == pytest.approx(c.max_gradient())   # no stimulation yet
+    c.apply_manual_gradient(60)
+    c.record_response(False, tau_us=SAFE_TAU)
+    assert c.stimulation_ceiling() is None                                 # a "No" sets no ceiling
+    c.apply_manual_gradient(80)
+    c.record_response(True, tau_us=SAFE_TAU)
+    assert c.first_stimulation_gradient() == 80
+    assert c.manual_gradient_limit() == pytest.approx(100.0)
+    reason = c.check_manual_gradient(100.5)
+    assert reason is not None and "first stimulation" in reason
+    with pytest.raises(ManualGradientError):
+        c.apply_manual_gradient(120)
+    assert list(tmp_path.glob("*.seq")) == []                              # refused: no file
+    assert c.check_manual_gradient(100) is None
+    c.apply_manual_gradient(70)
+    c.record_response(True, tau_us=SAFE_TAU)                               # a lower stimulation...
+    assert c.manual_gradient_limit() == pytest.approx(100.0)               # ...keeps the FIRST one
+    c.start(max_pulses=5, precision_percent=2, tau_us=SAFE_TAU, gradient_axis=AXIS,
+            pulseq_folder=str(tmp_path))
+    assert c.stimulation_ceiling() is None                                 # new acquisition: reset
+
+
+# ----------------------------------------------------------------------
+# Export failure: no pulse ready, previous file removed
+# ----------------------------------------------------------------------
+def test_export_failure_withdraws_pulse_and_stale_file(tmp_path, monkeypatch):
+    c = _controller(tmp_path)
+    stale = tmp_path / "pns_pulse.seq"
+    stale.write_text("previous pulse")
+
+    def failing_save(*a, **k):
+        raise acq_mod.PulseqExportError("disk full")
+    monkeypatch.setattr(acq_mod, "save_pns_sequence", failing_save)
+    with pytest.raises(acq_mod.PulseqExportError, match="disk full"):
+        c.propose_next_gradient()
+    assert c.current_gradient is None
+    assert not c.is_active()
+    assert not stale.exists()                                              # never played instead
+    with pytest.raises(RuntimeError):
+        c.record_response(True, tau_us=SAFE_TAU)                           # no response accepted
+    with pytest.raises(acq_mod.PulseqExportError):
+        c.apply_manual_gradient(50)
+    assert c.current_gradient is None

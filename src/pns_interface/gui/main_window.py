@@ -14,7 +14,7 @@ from ..core.acquisition import AcquisitionController, ManualGradientError
 from ..core.auto_risetime import (
     AutoRiseTimePlanner, DEFAULT_MAX_RISE_TIMES, fit_line, format_line_equation)
 from ..core.seq_validator import UnsafeSequenceError
-from ..core.pulseq_export import DEFAULT_CUE_DELAY_S, MIN_CUE_DELAY_S, MAX_CUE_DELAY_S
+from ..core.pulseq_export import DEFAULT_CUE_DELAY_S, MIN_CUE_DELAY_S, MAX_CUE_DELAY_S, PulseqExportError
 from ..core.model import sigmoid_curve, PNSModel
 from ..core.summary import format_shift_mm, save_summary
 from ..core.history import PulseHistory
@@ -83,10 +83,12 @@ class MainWindow(tk.Tk):
         # validity checks know whether they're allowed to touch the
         # Start button (never re-enable it mid-acquisition).
         self._is_running = False
-        # "Harmonic blocking" On/Off. ON by default: a pulse whose fundamental
-        # or harmonics exceed a limit is rejected and its .seq file is never
-        # created. OFF: only the fundamental blocks; a forbidden harmonic just
-        # displays a warning (the .seq file is still created).
+        # "Harmonic blocking" On/Off. ON by default: a rise time is excluded
+        # when a harmonic would exceed a band limit at the maximum gradient, and
+        # the manual gradient is capped at the harmonic ceiling. OFF: such rise
+        # times are allowed. In both states every sequence goes through the
+        # FULL spectral validation (fundamental + harmonics) before export: a
+        # sequence it rejects is never created.
         # Deliberately NOT persisted in the settings file.
         self.block_harmonics_var = tk.BooleanVar(value=True)
         self.warning_var = tk.StringVar(value="")
@@ -224,24 +226,22 @@ class MainWindow(tk.Tk):
 
         ttk.Label(section, text="Max pulses").grid(row=row, column=2, sticky="w")
         self.max_pulses_var = tk.IntVar(value=int(self.settings.get("max_pulses", 40)))
-        ttk.Spinbox(section, from_=1, to=1000, textvariable=self.max_pulses_var, width=9).grid(
-            row=row, column=3, sticky="w", padx=(2, 0)
-        )
+        self.max_pulses_spinbox = ttk.Spinbox(section, from_=1, to=1000, textvariable=self.max_pulses_var, width=9)
+        self.max_pulses_spinbox.grid(row=row, column=3, sticky="w", padx=(2, 0))
         self.max_pulses_var.trace_add("write", lambda *_: self._save_settings())
         row += 1
 
         ttk.Label(section, text="Precision (%)").grid(row=row, column=0, sticky="w", pady=(2, 0))
         self.precision_var = tk.DoubleVar(value=float(self.settings.get("precision", 2)))
-        ttk.Spinbox(
-            section, from_=0, to=100, increment=0.05, textvariable=self.precision_var, width=9
-        ).grid(row=row, column=1, sticky="w", padx=(2, 12), pady=(2, 0))
+        self.precision_spinbox = ttk.Spinbox(
+            section, from_=0, to=100, increment=0.05, textvariable=self.precision_var, width=9)
+        self.precision_spinbox.grid(row=row, column=1, sticky="w", padx=(2, 12), pady=(2, 0))
         self.precision_var.trace_add("write", lambda *_: self._save_settings())
 
         ttk.Label(section, text="Subject ID").grid(row=row, column=2, sticky="w", pady=(2, 0))
         self.subject_id_var = tk.StringVar(value=self.settings.get("subject_id", ""))
-        ttk.Entry(section, textvariable=self.subject_id_var, width=11).grid(
-            row=row, column=3, sticky="w", padx=(2, 0), pady=(2, 0)
-        )
+        self.subject_entry = ttk.Entry(section, textvariable=self.subject_id_var, width=11)
+        self.subject_entry.grid(row=row, column=3, sticky="w", padx=(2, 0), pady=(2, 0))
         self.subject_id_var.trace_add("write", lambda *_: self._save_settings())
         row += 1
 
@@ -251,9 +251,12 @@ class MainWindow(tk.Tk):
         self.gx_var = tk.StringVar(value=str(self.settings.get("gx", 0)))
         self.gy_var = tk.StringVar(value=str(self.settings.get("gy", 0)))
         self.gz_var = tk.StringVar(value=str(self.settings.get("gz", 0)))
+        self.axis_entries = []
         for label, var in (("Gx", self.gx_var), ("Gy", self.gy_var), ("Gz", self.gz_var)):
             ttk.Label(axis_frame, text=label).pack(side="left", padx=(0, 2))
-            ttk.Entry(axis_frame, textvariable=var, width=5).pack(side="left", padx=(0, 8))
+            entry = ttk.Entry(axis_frame, textvariable=var, width=5)
+            entry.pack(side="left", padx=(0, 8))
+            self.axis_entries.append(entry)
             var.trace_add("write", lambda *_: self._on_axis_changed())
 
         # Position shift of the subject (e.g. table moved along z), in mm.
@@ -318,19 +321,17 @@ class MainWindow(tk.Tk):
 
         ttk.Label(section, text="Pulseq folder").grid(row=0, column=0, sticky="w")
         self.pulseq_folder_var = tk.StringVar(value=self.settings.get("pulseq_folder", ""))
-        ttk.Entry(section, textvariable=self.pulseq_folder_var).grid(
-            row=0, column=1, sticky="ew", padx=4
-        )
-        ttk.Button(section, text="Browse", command=self._select_pulseq_folder).grid(row=0, column=2)
+        self.pulseq_folder_entry = ttk.Entry(section, textvariable=self.pulseq_folder_var)
+        self.pulseq_folder_entry.grid(row=0, column=1, sticky="ew", padx=4)
+        self.pulseq_browse_button = ttk.Button(section, text="Browse", command=self._select_pulseq_folder)
+        self.pulseq_browse_button.grid(row=0, column=2)
 
         ttk.Label(section, text="Save folder").grid(row=1, column=0, sticky="w", pady=(2, 0))
         self.save_folder_var = tk.StringVar(value=self.settings.get("save_folder", ""))
-        ttk.Entry(section, textvariable=self.save_folder_var).grid(
-            row=1, column=1, sticky="ew", padx=4, pady=(2, 0)
-        )
-        ttk.Button(section, text="Browse", command=self._select_save_folder).grid(
-            row=1, column=2, pady=(2, 0)
-        )
+        self.save_folder_entry = ttk.Entry(section, textvariable=self.save_folder_var)
+        self.save_folder_entry.grid(row=1, column=1, sticky="ew", padx=4, pady=(2, 0))
+        self.save_browse_button = ttk.Button(section, text="Browse", command=self._select_save_folder)
+        self.save_browse_button.grid(row=1, column=2, pady=(2, 0))
 
     def _build_run_controls(self, parent):
         section = ttk.Frame(parent)
@@ -528,11 +529,11 @@ class MainWindow(tk.Tk):
         self.harmonic_toggle_button.configure(text="ON" if on else "OFF")
 
     def _toggle_harmonic_blocking(self):
-        """On/Off button: harmonics of the waveform block (ON, default) or
-        only raise a warning (OFF) -- Start disabled, red zones on
-        the strength-duration plot and .seq spectral check apply only in
-        ON. The restriction on the fundamental stays active in both states.
-        Not allowed while an acquisition is running."""
+        """On/Off button. ON (default): rise times whose harmonics would exceed
+        a band limit at the maximum gradient are excluded (Start disabled, red
+        zones on the strength-duration plot). OFF: they are allowed. The full
+        spectral check of every .seq (fundamental + harmonics) is mandatory in
+        both states. Not allowed while an acquisition is running."""
         if self._is_running:
             return
         self.block_harmonics_var.set(not self.block_harmonics_var.get())
@@ -541,8 +542,9 @@ class MainWindow(tk.Tk):
             self._log("Harmonic blocking: ON (fundamental + harmonics)", level="success")
         else:
             self._log(
-                "Harmonic blocking: OFF -- a forbidden harmonic only shows a "
-                "warning (the fundamental restriction stays blocking).",
+                "Harmonic blocking: OFF -- rise times are no longer excluded for their "
+                "harmonics; every sequence is still fully checked (fundamental + harmonics) "
+                "and rejected if a harmonic exceeds a limit.",
                 level="error",
             )
         self._log_forbidden_ranges()
@@ -624,8 +626,9 @@ class MainWindow(tk.Tk):
             self._update_harmonic_warning(tau_us, forbidden, log)
 
     def _update_harmonic_warning(self, tau_us, fundamental_forbidden, log=False):
-        """Before an acquisition: warn (without blocking) if this tau puts a
-        harmonic in a forbidden band. Only relevant in warning mode."""
+        """Before an acquisition with harmonic blocking OFF: warn if this tau
+        puts a harmonic in a forbidden band at the maximum gradient (the
+        sequences are then checked one by one and rejected above the limit)."""
         harmonic_info = None
         if not fundamental_forbidden and not self.block_harmonics_var.get():
             harmonic_info = forbidden_band_for_tau(
@@ -634,7 +637,8 @@ class MainWindow(tk.Tk):
             self.warning_var.set("")
             return
         text = (f"WARNING: tau = {tau_us:g} us -> {self._describe_forbidden(harmonic_info)} "
-                "exceeds the allowed limit. The Pulseq file will still be created.")
+                "exceeds the allowed limit at the maximum gradient. Each sequence is fully checked: "
+                "gradients whose harmonics exceed the limit will be rejected.")
         self.warning_var.set(text)
         if log:
             self._log(text, level="error")
@@ -798,9 +802,8 @@ class MainWindow(tk.Tk):
         # Re-evaluates tau validity now that we're no longer running,
         # so Start comes back disabled if tau is (still) forbidden.
         self._check_tau_validity()
-        threshold = self.controller.model.threshold
-        if threshold is not None:
-            message = f"Acquisition stopped by user. Estimated threshold: {threshold:.2f} mT/m"
+        if self.controller.acq_gradient_values:
+            message = f"Acquisition stopped by user. Estimated threshold: {self.controller.threshold_text()}"
         else:
             message = "Acquisition stopped by user."
         self.status_label_var.set(message)
@@ -834,20 +837,39 @@ class MainWindow(tk.Tk):
                 f"{error}",
             )
             return
+        except PulseqExportError as error:
+            self._on_export_failed(error)
+            return
         self.gradient_label_var.set(f"Proposed gradient: {gradient:.1f} mT/m")
         self._on_pulse_ready()
 
+    def _on_export_failed(self, error):
+        """The .seq file of the new gradient could not be written: no pulse
+        is ready (the controller also removed the previous file), so no
+        response may be recorded. The acquisition is ended, as for a
+        rejected sequence; what was measured so far is kept."""
+        self.stim_yes_button.configure(state="disabled")
+        self.stim_no_button.configure(state="disabled")
+        self._log(f"PULSEQ EXPORT FAILED (no pulse ready, acquisition ended) -- {error}", level="error")
+        self.abort_auto_session()
+        self.gradient_label_var.set("Proposed gradient: EXPORT FAILED (see log)")
+        messagebox.showerror(
+            "Pulseq export failed",
+            "The sequence of the new gradient could not be written, so no "
+            "response can be recorded and the acquisition was ended.\n"
+            "Check the Pulseq folder, then press Start again.\n\n"
+            f"{error}",
+        )
+
     def _on_pulse_ready(self):
-        """A safe pulse (validated .seq) is ready: report it and enable the
-        response buttons."""
-        warnings = self.controller.last_harmonic_warnings
-        if warnings:
-            text = ("WARNING: forbidden harmonic in the generated sequence -- "
-                    + warnings[0] + (f" (+{len(warnings) - 1} more)" if len(warnings) > 1 else ""))
-            self.warning_var.set(text)
-            self._log(text, level="error")
-        else:
-            self.warning_var.set("")
+        """A safe pulse (fully validated .seq) is ready: report it and enable
+        the response buttons."""
+        if self.controller.current_gradient is None:
+            # Belt and braces: never accept a response without a ready pulse.
+            self.stim_yes_button.configure(state="disabled")
+            self.stim_no_button.configure(state="disabled")
+            return
+        self.warning_var.set("")
 
         status =f"Pulse {self.controller.current_pulse + 1} / {self.controller.max_pulses} "
         if self._auto_planner is not None:
@@ -857,8 +879,6 @@ class MainWindow(tk.Tk):
         self.status_label_var.set(status)
         if self.controller.current_pulse_seq_path is not None:
             self._log(f"Sequence file: {self.controller.current_pulse_seq_path}")
-        elif self.controller.last_pulseq_error is not None:
-            self._log(f"Pulseq export failed: {self.controller.last_pulseq_error}", level="error")
 
         self.stim_yes_button.configure(state="normal")
         self.stim_no_button.configure(state="normal")
@@ -1054,6 +1074,14 @@ class MainWindow(tk.Tk):
             self._manual_pulse_withdrawn()
             self._update_manual_controls()
             return
+        except PulseqExportError as error:
+            self.manual_error_var.set(
+                "Pulseq export failed: no pulse ready (see the log). Check the Pulseq folder, "
+                "then enter the value again.")
+            self._log(f"PULSEQ EXPORT FAILED (no pulse ready) -- {error}", level="error")
+            self._manual_pulse_withdrawn()
+            self._update_manual_controls()
+            return
         if gradient is None:
             return
         self.manual_error_var.set("")
@@ -1126,7 +1154,7 @@ class MainWindow(tk.Tk):
         else:
             message = (
                 f"Maximum number of pulses reached. "
-                f"Estimated threshold: {self.controller.model.threshold:.2f} mT/m")
+                f"Estimated threshold: {self.controller.threshold_text()}")
         self.status_label_var.set(message)
         self._log(message)
         if auto:
@@ -1163,6 +1191,15 @@ class MainWindow(tk.Tk):
         self.shift_entry.configure(state="disabled" if busy else "normal")
         # The cue setting is fixed for a whole acquisition.
         self.cue_check.configure(state="disabled" if busy else "normal")
+        # Settings read once at Start (or used to name / file the results:
+        # subject, axis, folders) are locked from Start to Stop, so the
+        # running acquisition, its history and its summary cannot be
+        # changed under it. Manual gradient stays available during a run.
+        locked = "disabled" if busy else "normal"
+        for widget in (self.max_pulses_spinbox, self.precision_spinbox, self.subject_entry,
+                       *self.axis_entries, self.pulseq_folder_entry, self.pulseq_browse_button,
+                       self.save_folder_entry, self.save_browse_button):
+            widget.configure(state=locked)
         self.cue_delay_spinbox.configure(
             state="disabled" if busy or not self.cue_var.get() else "normal")
         self._update_manual_controls()
@@ -1284,6 +1321,13 @@ class MainWindow(tk.Tk):
         gradients = self.controller.acq_gradient_values
         stimulated = self.controller.acq_stimulated
         n_points = len(gradients)
+        # Only one kind of response so far: the fitted "threshold" is just the
+        # middle of the tested range -- draw neither curve nor threshold line.
+        reason = self.controller.undetermined_threshold_reason() if n_points else None
+        self.threshold_frame.configure(
+            text="Threshold estimate" + (f": UNDETERMINED ({reason})" if reason else ""))
+        if reason:
+            n_points = 0
         curve = []
         if ( n_points >= 3 and model.threshold is not None and model.slope is not None):
             curve = sigmoid_curve(model.threshold, self.tau_var.get(), model.slope, axis=self._current_axis())

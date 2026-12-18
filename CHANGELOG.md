@@ -22,6 +22,21 @@
   train, so a silent lead-in or tail cannot dilute the amplitudes.
 
 ### Changed
+- Manual gradient capped at the first stimulating gradient of the acquisition
+  + 20 mT/m (shown in the limit next to the field; refused above it).
+- All run settings (max pulses, precision, subject ID, gradient axis, Pulseq and
+  save folders, with tau, shift, cue and harmonic blocking as before) are locked
+  from Start to Stop. Manual gradient stays available.
+- Full spectral validation (fundamental + harmonics) of every `.seq` is now
+  mandatory. With Harmonic blocking OFF, rise times are no longer excluded for
+  their harmonics, but a sequence whose harmonics exceed a limit is rejected
+  (it used to be exported with a warning).
+- An export failure leaves no pulse ready: the previous `.seq` is removed, the
+  response buttons are disabled and the acquisition is ended (a response could
+  previously be recorded for the new gradient while the old file stayed).
+- A threshold estimated from only "No" (or only "Yes") responses is reported as
+  UNDETERMINED (summary, status line, threshold plot), not as the middle of the
+  tested range.
 - Default folders: Pulseq folder
   `C:/Program Files/Siemens/Numaris/Mars/MriCustomer/CustomerSeq/pulseq`, save
   folder `C:/Temp/bastien/` (were `Pulseq_files/` and `Saved_files/` next to the

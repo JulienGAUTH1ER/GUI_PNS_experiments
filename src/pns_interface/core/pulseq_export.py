@@ -392,10 +392,15 @@ def save_pns_sequence(pulseq_folder, pulse_index, gradient_mT_per_m, tau_us, axi
 
 def remove_pns_sequence(pulseq_folder):
     """Delete the current .seq file, if any (used when a pulse is
-    withdrawn so an unsafe file is never left where it could be played)."""
+    withdrawn so an unsafe file is never left where it could be played).
+    Returns True when no such file is left, False if it could not be removed."""
     if not pulseq_folder:
-        return
+        return True
+    path = Path(pulseq_folder) / PULSEQ_FILE_NAME
     try:
-        (Path(pulseq_folder) / PULSEQ_FILE_NAME).unlink()
-    except OSError:
+        path.unlink()
+    except FileNotFoundError:
         pass
+    except OSError:
+        return not path.exists()
+    return True

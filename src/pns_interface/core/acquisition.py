@@ -10,6 +10,12 @@ from .pulseq_export import save_pns_sequence, remove_pns_sequence, PulseqExportE
 from .hardware import max_gradient_for_tau, forbidden_band_for_tau, harmonic_limit_for_tau, FORBIDDEN_BANDS
 from .seq_validator import validate_seq_file, UnsafeSequenceError
 
+# A gradient typed by the user may not exceed the FIRST gradient that
+# stimulated during the current acquisition by more than this (mT/m).
+# (The model's own proposals are capped tighter, see model.CEILING_ABOVE_FIRST_STIM.)
+MANUAL_CEILING_ABOVE_FIRST_STIM = 20.0
+
+
 class ManualGradientError(ValueError):
     """A gradient typed by the user was refused by the first safeguard
     (out of range, forbidden rise time, harmonic ceiling). No sequence was
@@ -30,23 +36,23 @@ class AcquisitionController:
         self.tau_us = tau_us
         self.gradient_axis = gradient_axis
         self.pulseq_folder = pulseq_folder
-        # GUI's On/Off "Harmonic blocking". When True (default), a pulse
-        # whose fundamental OR harmonics exceed a band limit is rejected and
-        # its .seq file is never created. When False, only the fundamental
-        # can reject a pulse; a harmonic that exceeds a band limit is then
-        # reported in `last_harmonic_warnings` (warning only).
+        # GUI's On/Off "Harmonic blocking". It only acts on the FIRST
+        # safeguard: ON (default) excludes a whole rise time as soon as a
+        # harmonic would exceed a band limit at the maximum gradient, and caps
+        # the manual gradient at the harmonic ceiling; OFF allows such rise
+        # times. In BOTH states every sequence then goes through the FULL
+        # spectral validation (fundamental + harmonics, second safeguard),
+        # which is mandatory: a sequence it rejects is never exported.
         self.block_harmonics = block_harmonics
 
         # Path of the .seq file written for the pulse currently proposed
-        # (or None if no folder is configured / export failed). It is
-        # always the same file: each new pulse overwrites the previous.
+        # (or None if no folder is configured). It is always the same file:
+        # each new pulse overwrites the previous.
         self.current_pulse_seq_path = None
+        # Reason of the last failed export (the pulse is then NOT ready).
         self.last_pulseq_error = None
         # Report of the second safeguard (seq_validator) for the file above.
         self.last_validation = None
-        # Harmonic violations of the file above that did NOT block it
-        # (human-readable lines; empty if none or if blocking is ON).
-        self.last_harmonic_warnings = []
         # Details of the last pulse rejected by the safeguard, so the GUI (and
         # the Spectrum window) can say WHY: {"gradient", "tau_us", "axis",
         # "report"}. None while the current pulse is accepted.
@@ -146,11 +152,52 @@ class AcquisitionController:
             return None
         return self._deliver(self.suggest_next_gradient())
 
+    def undetermined_threshold_reason(self, gradients=None, stimulated=None):
+        """None when the threshold of the acquisition can be estimated (both
+        a stimulation and a non-stimulation were observed); otherwise why it
+        cannot: with only one kind of response the fitted value is just the
+        middle of the tested range, not a measurement. `gradients` /
+        `stimulated` default to the whole current acquisition."""
+        g = list(self.acq_gradient_values if gradients is None else gradients)
+        s = list(self.acq_stimulated if stimulated is None else stimulated)
+        if not g:
+            return "no pulse recorded"
+        if not any(s):
+            return f"no stimulation up to {max(g):.1f} mT/m (threshold > {max(g):.1f} mT/m)"
+        if all(s):
+            return f"stimulation at every pulse from {min(g):.1f} mT/m (threshold < {min(g):.1f} mT/m)"
+        return None
+
+    def threshold_text(self):
+        """'45.20 mT/m', or 'UNDETERMINED (<reason>)' -- for summaries and messages."""
+        reason = self.undetermined_threshold_reason()
+        if reason is not None:
+            return f"UNDETERMINED ({reason})"
+        return f"{self.model.threshold:.2f} mT/m"
+
+    def first_stimulation_gradient(self):
+        """Gradient of the first pulse of the current acquisition that
+        produced a stimulation, or None if none did yet."""
+        for g, s in zip(self.acq_gradient_values, self.acq_stimulated):
+            if s:
+                return g
+        return None
+
+    def stimulation_ceiling(self):
+        """First stimulation + MANUAL_CEILING_ABOVE_FIRST_STIM, or None
+        before the first stimulation of the acquisition."""
+        first = self.first_stimulation_gradient()
+        return None if first is None else first + MANUAL_CEILING_ABOVE_FIRST_STIM
+
     def manual_gradient_limit(self):
         """Largest gradient the user may type at the current tau / axis:
-        the hardware limit and, with harmonic blocking ON, the harmonic
+        the hardware limit, the first stimulation + 20 mT/m once a
+        stimulation was felt, and, with harmonic blocking ON, the harmonic
         ceiling of the forbidden bands."""
         limit = self.max_gradient()
+        ceiling = self.stimulation_ceiling()
+        if ceiling is not None:
+            limit = min(limit, ceiling)
         if self.block_harmonics:
             limit = min(limit, harmonic_limit_for_tau(self.tau_us, self.gradient_axis)[0])
         return limit
@@ -168,6 +215,11 @@ class AcquisitionController:
         if gradient > g_max + 1e-9:
             return (f"{gradient:g} mT/m exceeds the hardware limit "
                     f"({g_max:.1f} mT/m at tau = {self.tau_us:g} us on axis {list(self.gradient_axis)})")
+        ceiling = self.stimulation_ceiling()
+        if ceiling is not None and gradient > ceiling + 1e-9:
+            return (f"{gradient:g} mT/m is more than {MANUAL_CEILING_ABOVE_FIRST_STIM:g} mT/m above the "
+                    f"first stimulation of this acquisition ({self.first_stimulation_gradient():.1f} mT/m): "
+                    f"max {ceiling:.1f} mT/m")
         if self.block_harmonics:
             cap, band_idx, n = harmonic_limit_for_tau(self.tau_us, self.gradient_axis)
             if band_idx is not None and gradient > cap + 1e-9:
@@ -217,7 +269,6 @@ class AcquisitionController:
         self.current_pulse_seq_path = None
         self.last_pulseq_error = None
         self.last_validation = None
-        self.last_harmonic_warnings = []
         self.last_rejection = None
         if self.pulseq_folder:
             try:
@@ -233,7 +284,15 @@ class AcquisitionController:
                     cue_delay_s=self.cue_delay_s,
                 )
             except PulseqExportError as error:
-                self.last_pulseq_error = str(error)
+                # The new sequence could not be written: no pulse is ready.
+                # Withdraw the previous pulse's file too, so it cannot be
+                # played (and answered) in place of the new gradient.
+                self.current_gradient = None
+                stale_removed = remove_pns_sequence(self.pulseq_folder)
+                self.last_pulseq_error = str(error) + (
+                    "" if stale_removed else
+                    " -- WARNING: the previous .seq file could not be removed from the Pulseq folder")
+                raise PulseqExportError(self.last_pulseq_error) from error
             except UnsafeSequenceError as error:
                 self.last_rejection = {
                     "gradient": self.current_gradient,
@@ -251,19 +310,13 @@ class AcquisitionController:
         return self.current_gradient
 
     def _check_sequence(self, path):
-        """Second safeguard: re-read the sequence that would be played and
-        check its spectrum against the forbidden bands. Raises
-        UnsafeSequenceError if it must not be delivered. With harmonic
-        blocking off, only the fundamental is blocking; the harmonics are
-        then checked too but only produce warnings."""
-        self.last_validation = validate_seq_file(
-            path, fundamental_only=not self.block_harmonics)
+        """Second safeguard, mandatory whatever the harmonic-blocking state:
+        re-read the sequence that would be played and check its FULL
+        spectrum (fundamental and every harmonic) against the forbidden
+        bands. Raises UnsafeSequenceError if it must not be delivered."""
+        self.last_validation = validate_seq_file(path)
         if not self.last_validation.ok:
             raise UnsafeSequenceError(self.last_validation)
-        if not self.block_harmonics:
-            full = validate_seq_file(path)
-            if not full.ok:
-                self.last_harmonic_warnings = [str(v) for v in full.violations]
 
     def record_response(self, stimulated, tau_us):
         if self.current_gradient is None:

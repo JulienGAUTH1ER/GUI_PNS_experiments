@@ -240,8 +240,8 @@ def test_controller_blocking_flag_defaults_to_on():
     assert controller.block_harmonics is False
 
 
-# blocking ON: one full check; OFF: fundamental-only check (blocking) then full check (warnings)
-@pytest.mark.parametrize("blocking, expected_calls", [(True, [False]), (False, [True, False])])
+# The full check (fundamental + harmonics) is mandatory: one full check whatever the blocking state
+@pytest.mark.parametrize("blocking, expected_calls", [(True, [False]), (False, [False])])
 def test_controller_passes_mode_to_validator(tmp_path, monkeypatch, blocking, expected_calls):
     """Runs without pypulseq: export and validator are replaced by stubs."""
     seen = []
@@ -264,7 +264,7 @@ def test_controller_passes_mode_to_validator(tmp_path, monkeypatch, blocking, ex
     assert seen == expected_calls
 
 
-def test_controller_off_still_rejects_fundamental_but_accepts_harmonic(tmp_path):
+def test_controller_off_still_rejects_fundamental_and_harmonic(tmp_path):
     pytest.importorskip("pypulseq")
     axis = [1, 0, 0]
     controller = AcquisitionController()
@@ -276,15 +276,15 @@ def test_controller_off_still_rejects_fundamental_but_accepts_harmonic(tmp_path)
         controller.propose_next_gradient()
     assert list(tmp_path.glob("*.seq")) == []
 
-    # only a harmonic is problematic: rejected when ON, delivered when OFF
+    # only a harmonic is problematic: rejected by the mandatory full validation, also when OFF
     tau = _harmonic_only_tau(tuple(axis))
     controller.start(max_pulses=5, precision_percent=2, tau_us=tau, gradient_axis=axis,
                      pulseq_folder=str(tmp_path), block_harmonics=False)
     controller.model.choose_next_gradient = lambda *a, **k: hw.max_gradient_for_tau(tau)
-    assert controller.propose_next_gradient() is not None
-    assert [f.name for f in tmp_path.glob("*.seq")] == ["pns_pulse.seq"]
-    # ...and the forbidden harmonic is reported as a warning, not an error
-    assert controller.last_harmonic_warnings
+    with pytest.raises(UnsafeSequenceError):
+        controller.propose_next_gradient()
+    assert list(tmp_path.glob("*.seq")) == []
+    assert controller.current_gradient is None
 
     controller.start(max_pulses=5, precision_percent=2, tau_us=tau, gradient_axis=axis,
                      pulseq_folder=str(tmp_path), block_harmonics=True)
